@@ -16,6 +16,10 @@ add_executable(${BINARY_NAME} WIN32
   "runner.exe.manifest"
 )
 
+# The CMake target name cannot contain a space, so keep BINARY_NAME as
+# "MKVault" and set the produced file name here instead.
+set_target_properties(${BINARY_NAME} PROPERTIES OUTPUT_NAME "MK Vault")
+
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
