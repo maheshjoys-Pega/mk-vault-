@@ -1,0 +1,9 @@
+.dart_tool
+.packages
+
+/.blackbox/pubring.gpg~
+/.blackbox/pubring.kbx~
+/.blackbox/secring.gpg
+dev_hp.exe
+/docker/config/prod.yaml
+.test_coverage.dart

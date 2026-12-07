@@ -1,0 +1,1887 @@
+import 'dart:async';
+import 'dart:collection' show HashMap;
+import 'dart:convert';
+import 'dart:core';
+import 'dart:typed_data';
+
+import 'package:authpass/autofill/autofill_identities.dart';
+import 'package:authpass/autofill/autofill_mirror.dart';
+import 'package:authpass/bloc/analytics.dart';
+import 'package:authpass/bloc/app_data.dart';
+import 'package:authpass/bloc/kdbx/file_content.dart';
+import 'package:authpass/bloc/kdbx/file_source.dart';
+import 'package:authpass/bloc/kdbx/file_source_cloud_storage.dart';
+import 'package:authpass/bloc/kdbx/file_source_local.dart';
+import 'package:authpass/bloc/kdbx/file_source_web_none.dart'
+    if (dart.library.js_interop) 'package:authpass/bloc/kdbx/file_source_web.dart';
+import 'package:authpass/bloc/kdbx/storage_exception.dart';
+import 'package:authpass/bloc/kdbx_argon2_ffi.dart'
+    if (dart.library.js_interop) 'package:authpass/bloc/kdbx_argon2_web.dart';
+import 'package:authpass/cloud_storage/authpasscloud/authpass_cloud_provider.dart';
+import 'package:authpass/cloud_storage/cloud_storage_bloc.dart';
+import 'package:authpass/cloud_storage/cloud_storage_provider.dart';
+import 'package:authpass/env/_base.dart';
+import 'package:authpass/l10n-generated/app_localizations.dart';
+import 'package:authpass/main.dart';
+import 'package:authpass/theme.dart';
+import 'package:authpass/utils/constants.dart';
+import 'package:authpass/utils/extension_methods.dart';
+import 'package:authpass/utils/path_utils.dart';
+import 'package:authpass/utils/platform.dart';
+import 'package:biometric_storage/biometric_storage.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_async_utils/flutter_async_utils.dart';
+import 'package:kdbx/kdbx.dart';
+import 'package:logging/logging.dart';
+import 'package:rxdart/rxdart.dart';
+import 'package:string_literal_finder_annotations/string_literal_finder_annotations.dart';
+
+final _logger = Logger('kdbx_bloc');
+
+class FileExistsException extends KdbxException {
+  FileExistsException({
+    required this.path,
+  });
+
+  final String path;
+
+  @NonNls
+  @override
+  String toString() {
+    return 'FileExistsException{path: $path}';
+  }
+}
+
+class FileAlreadyOpenException extends KdbxException {
+  FileAlreadyOpenException({
+    required this.newFileSource,
+    required this.newFile,
+    required this.openFileSource,
+    required this.openFile,
+  }) : assert(newFile.body.rootGroup.uuid == openFile.body.rootGroup.uuid);
+
+  FileSource newFileSource;
+  KdbxFile newFile;
+  FileSource openFileSource;
+  KdbxFile openFile;
+
+  @NonNls
+  @override
+  String toString() {
+    final map = {
+      'newFileSource': newFileSource.toString(),
+      'openFileSource': openFileSource.toString(),
+      'uuid': newFile.body.rootGroup.uuid,
+      'databaseName': newFile.body.meta.databaseName.get(),
+    };
+    return 'FileAlreadyOpenException{$map}';
+  }
+}
+
+/// The entries sharing a uuid were folded together, but the file could not be
+/// saved afterwards - see [KdbxBloc.repairDuplicateUuidEntries].
+///
+/// Not the same as a failed repair, and worth telling the user apart from one:
+/// the repair did happen, the database in memory is the repaired one, and the
+/// next save which does go through keeps it.
+class DuplicateUuidRepairNotSavedException extends KdbxException {
+  DuplicateUuidRepairNotSavedException(
+    this.repaired,
+    this.error,
+    this.stackTrace,
+  );
+
+  /// The uuids which were repaired before saving failed.
+  final List<KdbxUuid> repaired;
+
+  /// Why saving failed.
+  final Object error;
+  final StackTrace stackTrace;
+
+  @NonNls
+  @override
+  String toString() {
+    return 'DuplicateUuidRepairNotSavedException{repaired: '
+        '${repaired.length}, error: $error}';
+  }
+}
+
+class QuickUnlockStorage {
+  QuickUnlockStorage({
+    required this.cloudStorageBloc,
+    required this.env,
+    required this.analytics,
+  });
+
+  final CloudStorageBloc cloudStorageBloc;
+  final Env env;
+  final Analytics analytics;
+  bool? _supported;
+
+  static var debugForceNoBiometricSupport = false;
+
+  /// should only be used if used in non interactive callbacks.
+  bool? get supportsBiometricKeystoreAlready => _supported;
+
+  Future<bool> supportsBiometricKeyStore() async {
+    if (debugForceNoBiometricSupport) {
+      _logger.warning('debugForceNoBiometricSupport enabled.');
+      return false;
+    }
+    if (_supported != null) {
+      return _supported!;
+    }
+    final canAuthenticate = await BiometricStorage().canAuthenticate();
+    _logger.finer('supportBiometricKeyStore: $canAuthenticate');
+    return _supported = (canAuthenticate == CanAuthenticateResponse.success);
+  }
+
+  Future<BiometricStorageFile>? _storageFileCached;
+
+  @NonNls
+  Future<BiometricStorageFile> _storageFile() => _storageFileCached ??=
+      BiometricStorage().getStorage('${env.storageNamespace ?? ''}QuickUnlock');
+
+  Future<void> deleteQuickUnlock() async {
+    final storageFile = await _storageFile();
+    await storageFile.delete();
+  }
+
+  Future<void> updateQuickUnlockFile(
+    Map<FileSource, Credentials> fileCredentials,
+  ) async {
+    if (!(await supportsBiometricKeyStore())) {
+      _logger.severe(
+        'updateQuickUnlockFile must not be called when biometric store is not supported.',
+      );
+      return;
+    }
+    final quickUnlockCredentials = fileCredentials.map(
+      (key, value) => MapEntry(key.uuid, base64.encode(value.getHash())),
+    );
+    _logger.fine('Getting storage file.');
+    final storage = await _storageFile();
+    _logger.fine(
+      'got storage, writing credentials.'
+      ' ${quickUnlockCredentials.length}',
+    );
+    try {
+      if (quickUnlockCredentials.isEmpty) {
+        _logger.fine('Deleting quick unlock.');
+        await storage.delete();
+      } else {
+        await storage.write(json.encode(quickUnlockCredentials));
+      }
+    } catch (e, stackTrace) {
+      _logger.severe(
+        'Error while writing quick unlock credentials.',
+        e,
+        stackTrace,
+      );
+      rethrow;
+    } finally {
+      _logger.finer('all done.');
+    }
+  }
+
+  Future<Map<FileSource, Credentials>> loadQuickUnlockFile(
+    AppDataBloc appDataBloc,
+  ) async {
+    if (!(await supportsBiometricKeyStore())) {
+      _logger.fine('Biometric store not supported. no quickunlock.');
+      return {};
+    }
+    final storage = await _storageFile();
+    final jsonContent = await storage.read();
+    if (jsonContent == null) {
+      _logger.finer('No quick unlock available.');
+      return {};
+    }
+    final map = json.decode(jsonContent) as Map<String, dynamic>;
+    final appData = await appDataBloc.store.load();
+    return Map.fromEntries(
+      map.entries.map((entry) {
+        final file = appData.recentFileByUuid(entry.key);
+        if (file == null) {
+          return null;
+        }
+        return MapEntry(
+          file.toFileSource(cloudStorageBloc),
+          HashCredentials(base64.decode(entry.value as String)),
+        );
+      }).whereNotNull(),
+    );
+  }
+}
+
+/// response to [KdbxBloc.readKdbxFile] will either be an exception OR a file.
+class ReadFileResponse {
+  ReadFileResponse(this.file, this.exception, this.exceptionType);
+  final KdbxFile? file;
+  final Object? exception;
+  final String? exceptionType;
+}
+
+class KdbxOpenedFile {
+  KdbxOpenedFile({
+    required this.fileSource,
+    required this.openedFile,
+    required this.kdbxFile,
+    required this.kdbxFileContent,
+  });
+
+  final FileSource fileSource;
+  final OpenedFile openedFile;
+  final KdbxFile kdbxFile;
+
+  /// The file content as the source last saw it: what [kdbxFile] was read
+  /// from, and after that whatever the most recent save wrote.
+  final FileContent kdbxFileContent;
+}
+
+/// What [KdbxBloc.createEntry] knows about an entry it created, to tell later
+/// whether the entry was touched.
+class _NewEntry {
+  _NewEntry({
+    required this.file,
+    required this.parent,
+    required this.lastModified,
+    required this.parentData,
+  });
+
+  final KdbxFile file;
+  final KdbxGroup parent;
+  final DateTime? lastModified;
+
+  /// The parent group's own data right after the entry was added, see
+  /// [KdbxBloc._groupData].
+  final String parentData;
+}
+
+class OpenedKdbxFiles {
+  OpenedKdbxFiles(Map<FileSource, KdbxOpenedFile> files)
+    : _files = Map.unmodifiable(files);
+  final Map<FileSource, KdbxOpenedFile> _files;
+
+  int get length => _files.length;
+
+  //  bool get isNotEmpty => _files.isNotEmpty;
+
+  KdbxOpenedFile? operator [](FileSource? fileSource) => _files[fileSource!];
+  Iterable<MapEntry<FileSource, KdbxOpenedFile>> get entries => _files.entries;
+  Iterable<KdbxOpenedFile> get values => _files.values;
+
+  bool containsKey(FileSource file) => _files.containsKey(file);
+
+  //  Map<K2, V2> map<K2, V2>(
+  //          MapEntry<K2, V2> Function(FileSource key, KdbxOpenedFile value) f) =>
+  //      _files.map(f);
+}
+
+/// Result information for [KdbxBloc.openFile] method calls.
+class OpenFileResult {
+  OpenFileResult({
+    this.kdbxOpenedFile,
+    this.fileContent,
+    this.unlockStopwatch,
+    this.loadStopwatch,
+  });
+  final KdbxOpenedFile? kdbxOpenedFile;
+  final FileContent? fileContent;
+  final Stopwatch? unlockStopwatch;
+  final Stopwatch? loadStopwatch;
+}
+
+abstract class KdbxBlocDelegate {
+  void conflictMerged(FileSource fileSource, KdbxFile file, MergeContext merge);
+}
+
+typedef OpenedFileUpdater = void Function(OpenedFileBuilder b);
+
+class KdbxBloc {
+  KdbxBloc({
+    required this.env,
+    required this.appDataBloc,
+    required this.analytics,
+    required this.cloudStorageBloc,
+    @visibleForTesting KdbxFormat? kdbxFormat,
+    @visibleForTesting QuickUnlockStorage? quickUnlockStorage,
+  }) : _kdbxFormatOverride = kdbxFormat,
+       quickUnlockStorage =
+           quickUnlockStorage ??
+           QuickUnlockStorage(
+             cloudStorageBloc: cloudStorageBloc,
+             env: env,
+             analytics: analytics,
+           ) {
+    if (AuthPassPlatform.isWeb) {
+      KdbxFormat.dartWebWorkaround = true;
+    }
+    _openedFiles
+        .map(
+          (value) => Map.fromEntries(
+            value.entries.map(
+              (entry) => MapEntry(entry.value.kdbxFile, entry.value),
+            ),
+          ),
+        )
+        .listen((data) => _openedFilesByKdbxFile = data);
+  }
+
+  final Env env;
+  final AppDataBloc appDataBloc;
+  final Analytics analytics;
+  final CloudStorageBloc cloudStorageBloc;
+  final QuickUnlockStorage quickUnlockStorage;
+
+  /// Keeps the databases opted into autofill readable by the credential
+  /// provider extension. Inert on platforms without an app group container.
+  late final autofillMirror = AutofillMirror(
+    appGroupIdentifier: env.autofillAppGroupIdentifier,
+  );
+  late final autofillIdentities = AutofillIdentities();
+
+  /// Only set by tests. [FlutterArgon2] throws while looking up its symbols
+  /// outside a real app, which would otherwise make the bloc impossible to
+  /// construct in a unit test.
+  final KdbxFormat? _kdbxFormatOverride;
+  late final KdbxFormat kdbxFormat =
+      _kdbxFormatOverride ?? KdbxFormat(FlutterArgon2());
+  KdbxBlocDelegate? delegate;
+
+  final _openedFiles = BehaviorSubject<OpenedKdbxFiles>.seeded(
+    OpenedKdbxFiles({}),
+  );
+  late Map<KdbxFile, KdbxOpenedFile> _openedFilesByKdbxFile;
+  final _openedFilesQuickUnlock = <FileSource>{};
+
+  Iterable<MapEntry<FileSource, KdbxFile>> get openedFilesWithSources =>
+      _openedFiles.value.entries.map(
+        (entry) => MapEntry(entry.key, entry.value.kdbxFile),
+      );
+
+  OpenedKdbxFiles get openedFiles => _openedFiles.value;
+  List<KdbxFile> get openedFilesKdbx =>
+      _openedFiles.value.values.map((value) => value.kdbxFile).toList();
+  ValueStream<OpenedKdbxFiles> get openedFilesChanged => _openedFiles.stream;
+
+  Future<int>? _quickUnlockCheckRunning;
+
+  void dispose() {
+    _openedFiles.close();
+    _duplicateUuidsPendingChanged.close();
+    //    super.dispose();
+  }
+
+  Future<KdbxOpenedFile> updateOpenedFile(
+    KdbxOpenedFile file,
+    OpenedFileUpdater updater,
+  ) async {
+    // [file] is whatever the caller is holding, and callers hold it across
+    // other operations: `ManageFile` keeps its `_file` through its own rename,
+    // the v4 upgrade's save and a return from the master password screen,
+    // because `didUpdateWidget` only compares sources by uuid. So nothing but
+    // the update itself may come out of it — not the name, not the open
+    // [KdbxFile], and above all not [KdbxOpenedFile.kdbxFileContent], which
+    // reinstated the content the file was read from and made the rename's save
+    // invisible to [_isUnchangedSinceOpened].
+    //
+    // Looked up twice: once here, for what the update is built on and what the
+    // mirror is written from, and again after the awaits below, because those
+    // are file, keychain and app-data i/o and a save finishing during them
+    // installs the content it wrote.
+    final base = _openedFileFor(file.kdbxFile) ?? file;
+    final updatedFile = (base.openedFile.toBuilder()..update(updater)).build();
+    final wasAutofillEnabled = base.openedFile.autofillEnabledOrDefault;
+    final isAutofillEnabled = updatedFile.autofillEnabledOrDefault;
+    if (wasAutofillEnabled && !isAutofillEnabled) {
+      // opted out — take the copy and the cached key away again. What is
+      // advertised is republished below, once the flag has actually landed.
+      await autofillMirror.removeFile(base.openedFile.uuid);
+    } else if (!wasAutofillEnabled && isAutofillEnabled) {
+      // Opted in while the file is already open. The mirror is otherwise only
+      // written on open and after save, so without this the extension would
+      // find nothing until the user next did one of those — having just been
+      // told autofill is on.
+      //
+      // kdbxFileContent is the content the source last saw, which is what the
+      // mirror needs: re-serializing would rotate the kdf salt and stand the
+      // cached key up against a vault it can no longer open. Which is also why
+      // it has to come from [base] — a copy written from the bytes the file
+      // was read from, next to the key of a since-rotated salt, cannot be
+      // opened either.
+      await _mirrorFile(
+        updatedFile,
+        base.kdbxFile,
+        base.kdbxFileContent.content,
+      );
+    }
+    await appDataBloc.update((b, data) {
+      b.previousFiles.map((f) {
+        if (!f.isSameFileAs(base.openedFile)) {
+          return f;
+        }
+        //          return (f.toBuilder()..update(updater)).build();
+        return updatedFile;
+      });
+    });
+    // The second lookup. Everything published below comes from it, and the
+    // update is re-applied on top of whatever it carries, so that a save, a
+    // rename or a `saveAs` that completed while this method was awaiting is
+    // kept rather than rolled back to [base]. Publishing [base] here is how
+    // this method undid a save twice over: the content object it reinstated
+    // was the one the file was read from, which is indistinguishable — to
+    // [_isUnchangedSinceOpened] — from a file nobody has saved.
+    final current = _openedFileFor(file.kdbxFile);
+    if (current == null) {
+      // Closed or locked, either before this started or while the mirror and
+      // the app data were being written. The preference above is kept — it is
+      // the user's — but putting the file back would reopen a database they
+      // locked.
+      _logger.info('$file is not open. Not publishing it.');
+      return KdbxOpenedFile(
+        fileSource: base.fileSource,
+        openedFile: updatedFile,
+        kdbxFile: base.kdbxFile,
+        kdbxFileContent: base.kdbxFileContent,
+      );
+    }
+    final newFile = KdbxOpenedFile(
+      fileSource: current.fileSource,
+      openedFile: (current.openedFile.toBuilder()..update(updater)).build(),
+      kdbxFile: current.kdbxFile,
+      kdbxFileContent: current.kdbxFileContent,
+    );
+    _openedFiles.add(
+      OpenedKdbxFiles({
+        ..._openedFiles.value._files,
+        current.fileSource: newFile,
+      }),
+    );
+    if (wasAutofillEnabled != isAutofillEnabled) {
+      // Only now, after the stream carries the new flag. What gets advertised
+      // is derived from _openedFiles, so publishing from the branches above
+      // announced precisely the state the user had just left — switching
+      // autofill on published nothing, and switching it off published
+      // everything.
+      await _publishAutofillIdentities();
+    }
+    _logger.info('new values: ${_openedFiles.value}');
+    return newFile;
+  }
+
+  /// Like [openFile], for a password typed in by the user.
+  ///
+  /// A kdbx file can be locked with an *empty password* (the password is part
+  /// of the composite key, hashed as the empty string) or with no password at
+  /// all (only a key file, or nothing). Both look the same in an empty password
+  /// field. So an empty password is tried as "no password" first, and then as
+  /// an empty password, before the credentials are reported as invalid.
+  Stream<OpenFileResult> openFileWithPassword(
+    FileSource file, {
+    required String password,
+    Uint8List? keyFile,
+    bool addToQuickUnlock = false,
+  }) async* {
+    final attempts = <Credentials>[
+      Credentials.composite(
+        password.isEmpty ? null : ProtectedValue.fromString(password),
+        keyFile,
+      ),
+      if (password.isEmpty)
+        Credentials.composite(ProtectedValue.fromString(password), keyFile),
+    ];
+    for (final credentials in attempts) {
+      var yielded = false;
+      try {
+        await for (final result in openFile(
+          file,
+          credentials,
+          addToQuickUnlock: addToQuickUnlock,
+        )) {
+          yielded = true;
+          yield result;
+        }
+        return;
+      } on KdbxInvalidKeyException {
+        // Only a failure of the very first unlock is a wrong guess; later
+        // yields are the same file reloaded in the background.
+        if (yielded || credentials == attempts.last) {
+          rethrow;
+        }
+        _logger.fine(
+          '$file: Invalid key without password, trying with an empty password.',
+        );
+      }
+    }
+  }
+
+  Stream<OpenFileResult> openFile(
+    FileSource file,
+    Credentials credentials, {
+    bool addToQuickUnlock = false,
+  }) async* {
+    Uint8List? previous;
+    KdbxOpenedFile? installed;
+    await for (final fileContent in file.content()) {
+      _logger.finer('$file got from ${fileContent.source}');
+      final loadStopwatch = Stopwatch()..start();
+      final wasInstalled = installed;
+      // Re-asked at the moment of the swap, because decrypting the content
+      // below takes a while — argon2, plus a second or more on a phone — and
+      // the file stays open and in use for all of it.
+      bool stillUnchanged() =>
+          wasInstalled == null || _isUnchangedSinceOpened(file, wasInstalled);
+      if (previous != null) {
+        // The second and later yields arrive in the background, seconds or
+        // minutes after the user was let in, and both branches below act on
+        // them: one replaces the open file, the other lets [content] cache
+        // these bytes as the current state of the source. Neither is right
+        // once local work has overtaken this load, so the check comes before
+        // both — returning here cancels [content] at its yield, which is what
+        // keeps the cache from being rolled back to these bytes too.
+        if (!stillUnchanged()) {
+          _logger.warning(
+            '$file: changed locally while loading from the origin. '
+            'Discarding the content from the origin.',
+          );
+          return;
+        }
+        if (ByteUtils.eq(previous, fileContent.content)) {
+          _logger.finer('$file: No changes detected. Nothing to do.');
+          continue;
+        }
+      }
+      previous = fileContent.content;
+      loadStopwatch.stop();
+      final unlockStopwatch = Stopwatch()..start();
+      final openedFile = await _openFileContent(
+        file,
+        credentials,
+        fileContent,
+        addToQuickUnlock,
+        stillWanted: stillUnchanged,
+      );
+      if (openedFile == null) {
+        _logger.warning(
+          '$file: changed locally while the content from the origin was '
+          'being opened. Discarding it.',
+        );
+        return;
+      }
+      installed = openedFile;
+      addToQuickUnlock = false;
+
+      if (file is FileSourceCloudStorage) {
+        final provider = file.provider;
+        if (provider is AuthPassCloudProvider) {
+          unawaited(
+            (() async {
+              await Future<void>.delayed(const Duration(seconds: 2));
+              _logger.fine('touch files.');
+              await provider.openedFile(this, openedFile);
+            })(),
+          );
+        }
+      }
+
+      yield OpenFileResult(
+        kdbxOpenedFile: openedFile,
+        fileContent: fileContent,
+        unlockStopwatch: unlockStopwatch..stop(),
+        loadStopwatch: loadStopwatch,
+      );
+    }
+    _logger.finer('$file: Done.');
+  }
+
+  /// Whether [opened] — installed by an earlier [content] yield of the same
+  /// [openFile] loop — is still the open file, and still untouched since it
+  /// was installed.
+  ///
+  /// False means content loaded from the origin must be dropped rather than
+  /// applied, because the user has moved on: the open file carries a change
+  /// the load cannot contain, or is not the open file any more at all.
+  ///
+  /// Five ways it goes false, and each of them has lost a save or reopened a
+  /// locked database before:
+  ///
+  ///  * nothing is open under [source] — closed, locked, or saved somewhere
+  ///    else;
+  ///  * a different [KdbxFile] is open — the database was reopened;
+  ///  * a save has been started on it — see [_saveAttempted], which is the
+  ///    one condition here that covers a save from its first mutation right
+  ///    through to the end of the file's life, whatever the save does or
+  ///    fails to do in between;
+  ///  * the file has unsaved changes, which is what catches a user edit that
+  ///    has never been saved at all;
+  ///  * [KdbxOpenedFile.kdbxFileContent] is a different object. Every content
+  ///    swap follows a save, so [_saveAttempted] has already covered this by
+  ///    the time it could matter; it is kept because it costs nothing and
+  ///    because it fails in the safe direction. Do not make anything depend
+  ///    on it — preserving this object's identity across a rebuild of a
+  ///    [KdbxOpenedFile] is explicitly *not* an invariant anyone has to
+  ///    maintain, and the two commits that treated it as one both lost a
+  ///    save.
+  bool _isUnchangedSinceOpened(FileSource source, KdbxOpenedFile opened) {
+    final current = _openedFiles.value[source];
+    if (current == null) {
+      return false;
+    }
+    if (!identical(current.kdbxFile, opened.kdbxFile)) {
+      return false;
+    }
+    if (_saveAttempted.contains(current.kdbxFile)) {
+      return false;
+    }
+    if (current.kdbxFile.isDirty) {
+      return false;
+    }
+    return identical(current.kdbxFileContent, opened.kdbxFileContent);
+  }
+
+  /// Databases a save has been started on since they were opened.
+  ///
+  /// Sticky on purpose: an entry goes in when a save begins and comes out
+  /// only when the file is closed ([close]) or everything is
+  /// ([closeAllFiles]). Nothing releases it when a save finishes, succeeds or
+  /// fails. [close] cannot reach a [KdbxFile] which is no longer in
+  /// [_openedFiles], so [closeAllFiles] clears the set outright rather than
+  /// removing the files it finds — otherwise a save on a stale [KdbxFile],
+  /// which marks it and then throws out of [fileForKdbxFile], would keep that
+  /// database in memory, decrypted, for as long as the app runs.
+  ///
+  /// [_isUnchangedSinceOpened] needs it because `isDirty` is not the same
+  /// thing as "the user has local work". Only a [KdbxObject] marks the file
+  /// dirty, and [KdbxMeta] and [KdbxCustomData] are plain [KdbxNode]s — so
+  /// changing the master password, which is `file.credentials = …` and goes
+  /// through `body.meta.modify`, saves a file that is clean from start to
+  /// finish.
+  ///
+  /// Sticky rather than released when the save returns, because the end of a
+  /// save is not a moment at which the file becomes safe to replace again:
+  ///
+  ///  * a write that throws *after* the bytes reached the origin — a dropped
+  ///    response, a timeout after the PUT — never installs the content it
+  ///    wrote, and for a save that never dirtied the file that leaves nothing
+  ///    whatsoever to tell it apart from a file nobody has touched;
+  ///  * anything throwing between the write returning and the content being
+  ///    installed leaves the same gap, which is what made the statement order
+  ///    inside [_saveFile] load-bearing;
+  ///  * and once a database has been saved at all, content the origin handed
+  ///    us *before* that save is stale by definition, whatever happened next.
+  ///
+  /// Keyed by [KdbxFile], not [FileSource], because a rename is
+  /// `saveAs(file, fileSource.copyWithDatabaseName(name))`: the source being
+  /// written to is a different object from the one the [openFile] loop is
+  /// watching, while the database is the same one. An earlier attempt at this
+  /// guard counted writes on the [FileSource] and was blind to exactly that.
+  ///
+  /// [reload] is marked too. It does not write anywhere, but the merge it ends
+  /// with changes the open database, so whatever the origin handed out before
+  /// it is stale.
+  final _saveAttempted = Set<KdbxFile>.identity();
+
+  void _markSaveAttempted(KdbxFile file) => _saveAttempted.add(file);
+
+  /// Marks [file] before [save] runs, and leaves the mark in place afterwards.
+  Future<T> _markedSave<T>(KdbxFile file, Future<T> Function() save) {
+    _markSaveAttempted(file);
+    return save();
+  }
+
+  /// Reads [fileContent] and publishes it as the open file for [file].
+  ///
+  /// Returns null when [stillWanted] — checked immediately before the open
+  /// file is replaced, after the decrypting is done — says the result is no
+  /// longer wanted. Callers must drop it; nothing has been published.
+  Future<KdbxOpenedFile?> _openFileContent(
+    FileSource file,
+    Credentials credentials,
+    FileContent fileContent,
+    bool addToQuickUnlock, {
+    bool Function()? stillWanted,
+  }) async {
+    final readArgs = KdbxReadArgs(fileContent.content, credentials);
+    //    final kdbxReadFile = await compute(
+    //        staticReadKdbxFile, readArgs,
+    //        debugLabel: 'readKdbxFile');
+    final kdbxReadFile = await readKdbxFile(kdbxFormat, readArgs);
+    final kdbxReadFileException = kdbxReadFile.exception;
+    if (kdbxReadFileException != null) {
+      final mapping = <Type, Exception Function()>{
+        KdbxInvalidKeyException: () => KdbxInvalidKeyException(),
+        KdbxCorruptedFileException: () => KdbxCorruptedFileException(''),
+      }.map((key, value) => MapEntry(key.toString(), value));
+      final exception = mapping[kdbxReadFile.exceptionType!];
+      if (exception != null) {
+        throw exception();
+      }
+      throw kdbxReadFileException;
+    }
+    final kdbxFile = kdbxReadFile.file!;
+
+    // Asked once here as well as before the swap below, so that a load nobody
+    // wants any more does not raise [FileAlreadyOpenException] on its way out:
+    // after a [saveAs] to another source, this file's own database is open
+    // under that other source and the scan below would find it.
+    if (stillWanted != null && !stillWanted()) {
+      kdbxFile.dispose();
+      return null;
+    }
+
+    // make sure kdbxFile is not already opened with another FileSource.
+    final openedUuid = kdbxFile.body.rootGroup.uuid;
+    for (final openedFile in _openedFiles.value.values) {
+      if (openedFile.kdbxFile.body.rootGroup.uuid == openedUuid &&
+          openedFile.fileSource != file) {
+        throw FileAlreadyOpenException(
+          newFileSource: file,
+          newFile: kdbxFile,
+          openFileSource: openedFile.fileSource,
+          openFile: openedFile.kdbxFile,
+        );
+      }
+    }
+
+    final openedFile = await appDataBloc.openedFile(
+      file,
+      name: kdbxFile.body.meta.databaseName.get(),
+      defaultColor: _defaultNextColor(),
+    );
+    // Last possible moment: everything above only read, and the line below is
+    // the one that takes the file the user is working in away from them.
+    if (stillWanted != null && !stillWanted()) {
+      kdbxFile.dispose();
+      return null;
+    }
+    final kdbxOpenedFile = KdbxOpenedFile(
+      fileSource: file,
+      openedFile: openedFile,
+      kdbxFile: kdbxFile,
+      kdbxFileContent: fileContent,
+    );
+    _openedFiles.add(
+      OpenedKdbxFiles({
+        ..._openedFiles.value._files,
+        file: kdbxOpenedFile,
+      }),
+    );
+    analytics.events.trackOpenFile(type: file.typeDebug);
+    analytics.events.trackOpenFile2(
+      generator: kdbxFile.body.meta.generator.get() ?? 'NULL',
+      version: '${kdbxFile.header.version}',
+    );
+
+    try {
+      if (addToQuickUnlock) {
+        _openedFilesQuickUnlock.add(file);
+        _logger.fine('adding file to quick unlock.');
+        await _updateQuickUnlockStore();
+      }
+      await _syncAutofillMirror(kdbxOpenedFile, fileContent.content);
+    } finally {
+      // Last, with the file registered and nothing left to await. Not earlier:
+      // everything above this line can take a while - quick unlock writes to
+      // the keystore, and the autofill mirror does real file and keychain i/o
+      // on iOS - and frames are produced throughout, so a watcher told about
+      // the file then would ask from the route stack the unlock flow is about
+      // to replace. Which is also why this is not published on
+      // [openedFilesChanged]: being open and being ready to be asked about are
+      // two different things.
+      //
+      // In a `finally` because the file is registered as open above whether or
+      // not either of those succeeded - a cancelled biometric prompt makes
+      // `_updateQuickUnlockStore` throw - and a file which is open has to be
+      // asked about.
+      _reportDuplicateUuids(file, kdbxFile);
+    }
+    return kdbxOpenedFile;
+  }
+
+  /// File sources which were found to contain several live entries sharing a
+  /// uuid, and which still have to be put to the user.
+  ///
+  /// Only queued here, never asked about from inside the open: unlocking
+  /// replaces the whole route stack as soon as the open returns, which would
+  /// take an already pushed dialog with it. `DuplicateUuidWatcher` drains this
+  /// once there is a route stack which stays.
+  final _duplicateUuidsPending = <FileSource>{};
+
+  /// File sources the user has already been asked about, so that a second
+  /// [FileContent] from the same source (cache, then remote) does not ask
+  /// twice. Cleared when the file is closed, so reopening it asks again.
+  final _duplicateUuidsAnswered = <FileSource>{};
+
+  /// Fires whenever something is put on [_duplicateUuidsPending].
+  ///
+  /// A notifier of its own, rather than letting `DuplicateUuidWatcher` take
+  /// `openedFilesChanged` as its cue: a file is registered as open long before
+  /// this bloc is ready to have it asked about, and a watcher woken by the
+  /// earlier of the two asks from a route which is about to be thrown away.
+  final _duplicateUuidsPendingChanged = StreamController<void>.broadcast();
+
+  Stream<void> get duplicateUuidsPendingChanged =>
+      _duplicateUuidsPendingChanged.stream;
+
+  /// Notices a file which carries several live entries sharing one uuid, which
+  /// no kdbx file should contain (see [KdbxFile.duplicateUuidsOnOpen]). A merge
+  /// bug in kdbx up to 2.5.0 produced exactly this, but any program which wrote
+  /// the file could have, and we cannot tell which one did. The file is
+  /// perfectly usable, but merging it will not work properly until it is
+  /// repaired, so the user is offered [repairDuplicateUuidEntries].
+  void _reportDuplicateUuids(FileSource file, KdbxFile kdbxFile) {
+    final uuids = kdbxFile.duplicateUuidsOnOpen;
+    if (uuids.isEmpty) {
+      return;
+    }
+    _logger.severe(
+      '$file contains ${uuids.length} uuid(s) shared by more than one live '
+      'entry: ${uuids.join(', ')}',
+    );
+    if (_duplicateUuidsAnswered.contains(file)) {
+      _logger.fine('Already asked about $file, not asking again.');
+      return;
+    }
+    _duplicateUuidsPending.add(file);
+    _duplicateUuidsPendingChanged.add(null);
+  }
+
+  /// The next file source to warn the user about, taken off the queue, or
+  /// `null` when there is nothing left to ask about.
+  ///
+  /// Only `DuplicateUuidWatcher` should call this: taking a file source off
+  /// the queue counts as having asked, so whoever calls it has to go through
+  /// with it - or hand it back with [returnPendingDuplicateUuidReport].
+  FileSource? takePendingDuplicateUuidReport() {
+    if (_duplicateUuidsPending.isEmpty) {
+      return null;
+    }
+    final fileSource = _duplicateUuidsPending.first;
+    _duplicateUuidsPending.remove(fileSource);
+    _duplicateUuidsAnswered.add(fileSource);
+    return fileSource;
+  }
+
+  /// Puts a file source back on the queue, for a question which never reached
+  /// the user: a dialog destroyed by navigation rather than answered.
+  ///
+  /// Taking silence for a "no" is what made this whole area hard to get right,
+  /// so the one safe reading of an unanswered dialog is to ask again. Does
+  /// nothing for a file which has been closed since, because closing it
+  /// cleared both sets already.
+  void returnPendingDuplicateUuidReport(FileSource file) {
+    if (!_duplicateUuidsAnswered.remove(file)) {
+      return;
+    }
+    _logger.fine('$file was never actually asked about, queueing it again.');
+    _duplicateUuidsPending.add(file);
+    _duplicateUuidsPendingChanged.add(null);
+  }
+
+  /// Folds entries which share a uuid into the newest of them (keeping the
+  /// others as history revisions) and saves the file.
+  ///
+  /// Destructive, and only ever called after the user agreed to it - see
+  /// `offerDuplicateUuidRepair`. Returns the repaired uuids, empty if there
+  /// was nothing to repair after all.
+  ///
+  /// Throws [DuplicateUuidRepairNotSavedException] when the entries were
+  /// folded together but the file could not be saved, which is not the same
+  /// as a failed repair: the database in memory is the repaired one.
+  Future<List<KdbxUuid>> repairDuplicateUuidEntries(KdbxFile file) async {
+    final repaired = file.mergeDuplicateUuidEntries();
+    if (repaired.isEmpty) {
+      _logger.warning('Nothing to repair in $file.');
+      return repaired;
+    }
+    _logger.info('Repaired ${repaired.length} duplicate uuid(s), saving.');
+    try {
+      await saveFile(file);
+    } catch (error, stackTrace) {
+      throw DuplicateUuidRepairNotSavedException(repaired, error, stackTrace);
+    }
+    return repaired;
+  }
+
+  /// Refreshes (or removes) this database's copy in the app group container.
+  ///
+  /// [bytes] must be the content that was actually read from or written to the
+  /// file source. Re-serializing here would rotate the kdf salt again and
+  /// strand the key we are about to cache.
+  ///
+  /// Never rethrows: autofill is a convenience, and failing to mirror must not
+  /// fail the open or the save that triggered it.
+  Future<void> _syncAutofillMirror(
+    KdbxOpenedFile file,
+    Uint8List bytes,
+  ) async {
+    if (!file.openedFile.autofillEnabledOrDefault) {
+      return;
+    }
+    await _mirrorFile(file.openedFile, file.kdbxFile, bytes);
+    await _publishAutofillIdentities();
+  }
+
+  /// Writes the copy and the cached key, without asking whether it should.
+  ///
+  /// The opt-in path calls this with a file whose [OpenedFile] has only just
+  /// been flipped on, which [_syncAutofillMirror] would still read as off.
+  /// That path advertises the result itself, once the new flag is visible on
+  /// [_openedFiles] — which is why publishing is not done here.
+  ///
+  /// Never fatal: a failure here costs autofill for this vault until the next
+  /// open or save, and failing the surrounding operation — opening a database,
+  /// or saving one — would be a much worse trade.
+  Future<void> _mirrorFile(
+    OpenedFile openedFile,
+    KdbxFile kdbxFile,
+    Uint8List bytes,
+  ) async {
+    try {
+      await autofillMirror.syncFile(
+        fileUuid: openedFile.uuid,
+        name: openedFile.name,
+        file: kdbxFile,
+        bytes: bytes,
+      );
+    } catch (e, stackTrace) {
+      _logger.warning('Unable to update the autofill mirror.', e, stackTrace);
+    }
+  }
+
+  /// Advertises every entry of every enabled vault to iOS.
+  ///
+  /// Republished as a whole set rather than incrementally, because this is the
+  /// only place that knows which vaults are currently enabled — and an entry
+  /// that was deleted, or a vault that was switched off, has to stop being
+  /// offered. Cheap: names and usernames only, no decryption beyond what is
+  /// already in memory.
+  ///
+  /// Only what the mirror actually holds is advertised. Being enabled and open
+  /// is not enough — mirroring can fail, quietly and by design, and a
+  /// suggestion for a vault the extension has no copy of goes nowhere when the
+  /// user taps it. The manifest is the extension's own view, so intersecting
+  /// with it is what keeps the two stores from disagreeing.
+  ///
+  /// Never throws, and the catch is here rather than at the four call sites
+  /// because all four are in the middle of something the user asked for: an
+  /// open, a save, the autofill toggle, a close. [AutofillMirror.readManifest]
+  /// reaches the filesystem before its own try, which is how opening a
+  /// database on the web came to fail until #432 — and on iOS a container that
+  /// cannot be reached throws `FileSystemException` just the same.
+  /// [AutofillIdentities.publish] catches only `PlatformException`, so a
+  /// missing plugin would get through it as well.
+  Future<void> _publishAutofillIdentities() async {
+    try {
+      final mirrored = (await autofillMirror.readManifest()).entries
+          .map((e) => e.fileUuid)
+          .toSet();
+      final enabled = <String, KdbxFile>{
+        for (final file in _openedFiles.value.values)
+          if (file.openedFile.autofillEnabledOrDefault &&
+              mirrored.contains(file.openedFile.uuid)) ...{
+            file.openedFile.uuid: file.kdbxFile,
+          },
+      };
+      await autofillIdentities.publish(enabled);
+    } catch (e, stackTrace) {
+      _logger.warning(
+        'Unable to refresh the autofill suggestions.',
+        e,
+        stackTrace,
+      );
+    }
+  }
+
+  /// Records what the save put on disk, and refreshes the autofill mirror.
+  ///
+  /// Every save rotates the kdf salt, so the mirrored copy and its cached key
+  /// both have to be replaced or the extension is left holding a stale key.
+  ///
+  /// [savedContent] then replaces [KdbxOpenedFile.kdbxFileContent], which
+  /// otherwise keeps the bytes the file was *opened* with for as long as it
+  /// stays open. Two things go wrong when it does. [reload] compares fresh
+  /// origin content against it, so after any save it decides the file changed
+  /// and merges against itself. And the autofill opt-in path mirrors it
+  /// verbatim — handing the extension pre-save bytes whose kdf salt the key
+  /// cached alongside them no longer matches, so the copy cannot be opened.
+  Future<void> _syncAutofillMirrorAfterSave(
+    KdbxFile file,
+    Uint8List? writtenBytes,
+    FileContent? savedContent,
+  ) async {
+    var openedFile = _openedFilesByKdbxFile[file];
+    if (openedFile == null) {
+      return;
+    }
+    if (savedContent != null) {
+      openedFile = KdbxOpenedFile(
+        fileSource: openedFile.fileSource,
+        openedFile: openedFile.openedFile,
+        kdbxFile: openedFile.kdbxFile,
+        kdbxFileContent: savedContent,
+      );
+      _openedFiles.add(
+        OpenedKdbxFiles({
+          ..._openedFiles.value._files,
+          openedFile.fileSource: openedFile,
+        }),
+      );
+    }
+    if (writtenBytes == null) {
+      return;
+    }
+    await _syncAutofillMirror(openedFile, writtenBytes);
+  }
+
+  Color? _defaultNextColor() {
+    for (final color in AuthPassTheme.defaultColorOrder) {
+      if (!openedFiles.values.any(
+        (file) => file.openedFile.colorCode == color.toARGB32(),
+      )) {
+        return color;
+      }
+    }
+    return null;
+  }
+
+  /// writes all opened files into secure storage.
+  Future<void> _updateQuickUnlockStore({FileSource? ifRequiredFor}) async {
+    if (ifRequiredFor != null) {
+      if (!_openedFilesQuickUnlock.contains(ifRequiredFor)) {
+        return;
+      }
+    }
+    final openedFiles = _openedFiles.value;
+    await quickUnlockStorage.updateQuickUnlockFile(
+      Map.fromEntries(
+        _openedFilesQuickUnlock.map((fileSource) {
+          final openedFile = openedFiles[fileSource];
+          if (openedFile == null) {
+            _logger.warning(
+              'File was closed, but was still listed in quick unlock files.',
+            );
+            return null;
+          }
+          return MapEntry(fileSource, openedFile.kdbxFile.credentials);
+        }).whereNotNull(),
+      ),
+    );
+  }
+
+  bool _isOpen(FileSource file) => _openedFiles.value.containsKey(file);
+
+  Future<void> continueLoadInBackground(
+    StreamIterator<OpenFileResult> openIt, {
+    @NonNls required String debugName,
+    required FileSource fileSource,
+  }) async {
+    try {
+      while (await openIt.moveNext()) {
+        final r = openIt.current;
+        _logger.fine('load:$debugName new data from ${r.fileContent!.source}');
+      }
+    } catch (e, stackTrace) {
+      _logger.severe(
+        'load:$debugName error while loading subsequent '
+        'data from $fileSource.',
+        e,
+        stackTrace,
+      );
+      rethrow;
+    }
+    _logger.fine('load:$debugName finished.');
+  }
+
+  bool hasQuickUnlockOpen() => _openedFilesQuickUnlock.isNotEmpty;
+
+  Future<int> reopenQuickUnlock(
+    AppLocalizations loc, [
+    TaskProgress? progress,
+  ]) => _quickUnlockCheckRunning ??= (() async {
+    try {
+      _logger.finer('Checking quick unlock.');
+      final unlockFiles = await quickUnlockStorage.loadQuickUnlockFile(
+        appDataBloc,
+      );
+      var filesOpened = 0;
+      for (final file in unlockFiles.entries.where(
+        (entry) => !_isOpen(entry.key),
+      )) {
+        try {
+          //              progress.progressLabel = 'Loading $fileLabel';
+          //              await file.key.contentPreCache();
+          progress!.progressLabel = loc.openFileProgress(
+            file.key.displayName,
+            filesOpened + 1,
+            unlockFiles.length,
+          );
+          final open = StreamIterator(openFile(file.key, file.value));
+          await open.moveNext();
+          filesOpened++;
+          unawaited(
+            continueLoadInBackground(
+              open,
+              debugName:
+                  '${file.key.displayName} … (${filesOpened + 1} / ${unlockFiles.length})',
+              fileSource: file.key,
+            ),
+          );
+        } catch (e, stackTrace) {
+          _logger.severe(
+            'Panic, error while trying to open file from '
+            'quick unlock. ignoring file for now. ${file.key}',
+            e,
+            stackTrace,
+          );
+        }
+      }
+      analytics.events.trackQuickUnlock(value: filesOpened);
+      _openedFilesQuickUnlock.clear();
+      _openedFilesQuickUnlock.addAll(unlockFiles.keys);
+      return filesOpened;
+    } on AuthException catch (e, stackTrace) {
+      if (e.code == AuthExceptionCode.userCanceled) {
+        _logger.info('User canceled quick unlock.');
+        return 0;
+      }
+      _logger.severe('Error during quick unlock.', e, stackTrace);
+      return 0;
+    }
+  })().whenComplete(() => _quickUnlockCheckRunning = null);
+
+  Future<void> close(KdbxFile file) async {
+    _logger.fine('Close file.');
+    analytics.events.trackCloseFile();
+    final openedFile = fileForKdbxFile(file);
+    final fileSource = openedFile.fileSource;
+    _openedFiles.add(
+      OpenedKdbxFiles(Map.from(_openedFiles.value._files)..remove(fileSource)),
+    );
+    file.dispose();
+    // The only thing that takes a save mark off again. A closed database has
+    // no background load left to protect it from, and leaving it in would
+    // keep a disposed [KdbxFile] alive in the set for as long as the app runs.
+    _saveAttempted.remove(file);
+    // Entries created in this file will never be discarded any more, and the
+    // map would keep the whole decrypted file alive.
+    _newEntries.removeWhere((_, created) => identical(created.file, file));
+    // "Not now" only holds for as long as the file is open - reopening a
+    // database which still needs repairing asks about it again.
+    _duplicateUuidsPending.remove(fileSource);
+    _duplicateUuidsAnswered.remove(fileSource);
+    // Closing a database stops it being offered. The mirror outlives the app,
+    // so nothing else would ever take it away, and a database the user closed
+    // going on answering autofill requests is not what closing looks like.
+    await autofillMirror.removeFile(openedFile.openedFile.uuid);
+    await _publishAutofillIdentities();
+    if (_openedFilesQuickUnlock.remove(fileSource)) {
+      _logger.fine('file was in quick unlock. need to persist it.');
+      await _updateQuickUnlockStore();
+    } else {
+      _logger.fine('file was not in quick unlock.');
+    }
+  }
+
+  Future<void> closeAllFiles({required bool clearQuickUnlock}) async {
+    _logger.finer('Closing all files, clearing quick unlock.');
+    for (final file in _openedFiles.value.values) {
+      file.kdbxFile.dispose();
+    }
+    // Cleared rather than removed one by one, because a mark can outlive
+    // [_openedFiles]: a save on a [KdbxFile] which is not open any more marks
+    // it and then throws out of [fileForKdbxFile], and [close] can no longer
+    // reach it. Nothing is open after this, so nothing has a background load
+    // left to be protected from, and anything still in the set is an orphan.
+    _saveAttempted.clear();
+    _newEntries.clear();
+    _duplicateUuidsPending.clear();
+    _duplicateUuidsAnswered.clear();
+    if (clearQuickUnlock) {
+      // clear all quick unlock data.
+      _openedFilesQuickUnlock.clear();
+      await quickUnlockStorage.updateQuickUnlockFile({});
+      // The autofill mirror keeps exactly the same company as quick unlock:
+      // both are a cached way in that outlives the app, so "close everything
+      // and forget how to get back in" has to mean both or it means neither.
+      // Locking, which keeps quick unlock, keeps the mirror for the same
+      // reason — autofill working while the app is locked is the point of it.
+      await autofillMirror.clear();
+      await autofillIdentities.publish({});
+      analytics.events.trackCloseAllFiles(count: _openedFiles.value.length);
+    } else {
+      analytics.events.trackLockAllFiles(count: _openedFiles.value.length);
+    }
+    _openedFiles.add(OpenedKdbxFiles({}));
+  }
+
+  static Future<ReadFileResponse> staticReadKdbxFile(
+    KdbxReadArgs readArgs,
+  ) async {
+    initIsolate();
+    final kdbxFormat = KdbxFormat(FlutterArgon2());
+    return readKdbxFile(kdbxFormat, readArgs);
+  }
+
+  static Future<ReadFileResponse> readKdbxFile(
+    KdbxFormat kdbxFormat,
+    KdbxReadArgs readArgs,
+  ) async {
+    try {
+      _logger.finer('reading kdbx file ...');
+      final fileContent = readArgs.content;
+      final kdbxFile = await kdbxFormat.read(fileContent, readArgs.credentials);
+      _logger.finer('done reading');
+      return ReadFileResponse(kdbxFile, null, null);
+    } catch (e, stackTrace) {
+      _logger.warning('Error while reading kdbx file.', e, stackTrace);
+      return ReadFileResponse(null, e.toString(), e.runtimeType.toString());
+    }
+  }
+
+  /// Creates a new file in the application document directory by the given name.
+  /// Throws a [FileExistsException] if a file of the same name already exists.
+  Future<FileSource> createFile({
+    required String password,
+    required String databaseName,
+    bool openAfterCreate = false,
+    CloudStorageSaveTarget? target,
+  }) async {
+    analytics.events.trackCreateFile();
+    assert(!(databaseName.endsWith(AppConstants.kdbxExtension)));
+    final credentials = Credentials(ProtectedValue.fromString(password));
+    final kdbxFile = kdbxFormat.create(
+      credentials,
+      databaseName,
+      generator: Env.AuthPass,
+    );
+    final bytes = await _saveFileToBytes<Uint8List>(
+      kdbxFile,
+      (bytes) async => bytes,
+    );
+    FileSource fileSource;
+    if (target == null) {
+      final localSource = await _localFileSourceForDbName(databaseName);
+      await localSource.contentWrite(bytes, metadata: <String, dynamic>{});
+      fileSource = localSource;
+    } else {
+      final entity = await target.provider.createEntity(
+        CloudStorageSelectorSaveResult(
+          target.parent,
+          _fileNameForDbName(databaseName),
+        ),
+        bytes,
+      );
+      fileSource = entity;
+    }
+    if (openAfterCreate) {
+      await openFile(fileSource, credentials).last;
+    }
+    return fileSource;
+  }
+
+  String _fileNameForDbName(String databaseName) =>
+      [databaseName, AppConstants.kdbxExtension].join();
+
+  Future<FileSource> _localFileSourceForDbName(String databaseName) async {
+    if (AuthPassPlatform.isWeb) {
+      _logger.finer('in web mode - using FileSourceWeb.');
+      return FileSourceWeb(
+        databaseName: databaseName,
+        uuid: AppDataBloc.createUuid(),
+      );
+    }
+    final fileName = _fileNameForDbName(databaseName);
+    final appDir = await PathUtils().getAppDocDirectory(ensureCreated: true);
+    final localSource = FileSourceLocal(
+      appDir.childFile(fileName),
+      databaseName: databaseName,
+      uuid: AppDataBloc.createUuid(),
+    );
+    if (localSource.file.existsSync()) {
+      throw FileExistsException(path: localSource.file.path);
+    }
+    return localSource;
+  }
+
+  /// Creates a new password entry in [file] (default: the primary kdbx file),
+  /// and adds it to [group] (default: main root group).
+  KdbxEntry createEntry({
+    KdbxFile? file,
+    KdbxGroup? group,
+  }) {
+    file ??= group?.file;
+    if (file == null) {
+      if (openedFilesKdbx.isEmpty) {
+        return throw StateError('No kdbxfiles are open. Specify a file.');
+      }
+      file = openedFilesKdbx.first;
+    }
+    final rootGroup = group ?? file.body.rootGroup;
+    final entry = KdbxEntry.create(file, rootGroup);
+    rootGroup.addEntry(entry);
+    _newEntries[entry] = _NewEntry(
+      file: file,
+      parent: rootGroup,
+      lastModified: entry.times.lastModificationTime.get(),
+      parentData: _groupData(rootGroup),
+    );
+    return entry;
+  }
+
+  /// Entries created by [createEntry] which were not yet handed to
+  /// [discardUntouchedNewEntry].
+  final _newEntries = HashMap<KdbxEntry, _NewEntry>.identity();
+
+  /// Removes [entry] again, if it was created by [createEntry] and nothing was
+  /// entered since: it is still blank, was never saved and was not moved.
+  /// Meant to be called once the user is done with the entry, so that pressing
+  /// the add button and going back does not leave an empty entry behind.
+  ///
+  /// The unsaved state that adding the entry created is dropped with it, on
+  /// the entry and on its group, so a file that had nothing else to save is
+  /// clean again and the save indicator goes away. Anything else the user has
+  /// touched stays unsaved. Returns `true` if the entry was removed.
+  bool discardUntouchedNewEntry(KdbxEntry entry) {
+    final created = _newEntries.remove(entry);
+    if (created == null) {
+      return false;
+    }
+    final parent = created.parent;
+    if (!entry.isDirty ||
+        entry.parent != parent ||
+        !parent.entries.contains(entry) ||
+        entry.times.lastModificationTime.get() != created.lastModified ||
+        !_isBlank(entry)) {
+      return false;
+    }
+    final file = entry.file;
+    // The group might have been renamed or got another icon while the entry
+    // was open. That change is the user's, and it is still unsaved.
+    final parentUntouched = _groupData(parent) == created.parentData;
+    // Records no deleted object, because nothing outside this session ever
+    // held the entry - see `KdbxObject.isKnownOutsideThisSession`.
+    file.deletePermanently(entry);
+    // Only these two, so anything else the user has edited is still waiting to
+    // be saved. The group is left out when it carries a change of its own: a
+    // rename while the entry was open is the user's, and clearing it would
+    // leave it unsaved with nothing left to prompt for it.
+    file.markClean([
+      entry,
+      if (parentUntouched) ...[parent],
+    ]);
+    return true;
+  }
+
+  @visibleForTesting
+  int get newEntryCount => _newEntries.length;
+
+  /// Stops remembering [entry] as new, without touching it. For when its file
+  /// is not open any more, so [discardUntouchedNewEntry] must not act on it.
+  void forgetNewEntry(KdbxEntry entry) => _newEntries.remove(entry);
+
+  /// What the group itself holds (name, notes, icon, ...), as opposed to its
+  /// entries, subgroups and times. The times are not usable to see whether the
+  /// group was edited: they are only stored to the second.
+  static String _groupData(KdbxGroup group) => group.node.childElements
+      .where((e) => !_groupStructureNodes.contains(e.name.local))
+      .map((e) => e.toXmlString())
+      .join();
+
+  @NonNls
+  static const _groupStructureNodes = {'Entry', 'Group', 'Times'};
+
+  static bool _isBlank(KdbxEntry entry) =>
+      entry.history.isEmpty &&
+      entry.binaryEntries.isEmpty &&
+      entry.stringEntries.every((e) => e.value?.getText()?.isEmpty ?? true);
+
+  @NonNls
+  static const _customDataSaveCount = 'codeux.design.authpass.save';
+
+  /// Wrapper around [file.save()], which adds a bit of meta data
+  /// before storing it.
+  Future<T> _saveFileToBytes<T>(
+    KdbxFile file,
+    FileSaveCallback<T> saveBytes,
+  ) async {
+    final generator = file.body.meta.generator.get();
+    if (generator == null || generator.isEmpty) {
+      file.body.meta.generator.set(nonNls('AuthPass (save)'));
+    }
+    final String saveCounter =
+        file.body.meta.customData[_customDataSaveCount] ?? nonNls('0');
+    final newCounter = (int.tryParse(saveCounter) ?? 0) + 1;
+    file.body.meta.customData[_customDataSaveCount] = newCounter.toString();
+    analytics.events.trackSaveCount(generator: generator, value: newCounter);
+    return await file.saveTo(saveBytes);
+  }
+
+  Future<FileContent> saveFile(
+    KdbxFile file, {
+    FileSource? toFileSource,
+    Credentials? updateCredentials,
+  }) => _markedSave(
+    file,
+    () => _saveFile(
+      file,
+      toFileSource: toFileSource,
+      updateCredentials: updateCredentials,
+    ),
+  );
+
+  Future<FileContent> _saveFile(
+    KdbxFile file, {
+    FileSource? toFileSource,
+    Credentials? updateCredentials,
+  }) async {
+    final oldCredentials = file.credentials;
+    if (updateCredentials != null) {
+      file.credentials = updateCredentials;
+    }
+
+    final fileSource = toFileSource ?? fileForKdbxFile(file).fileSource;
+
+    Future<void> updateQuickUnlock() async {
+      if (updateCredentials == null) {
+        return;
+      }
+      try {
+        await _updateQuickUnlockStore(ifRequiredFor: fileSource);
+      } on AuthException catch (e) {
+        if (e.code == AuthExceptionCode.userCanceled) {
+          // ignore;
+          return;
+        }
+        rethrow;
+      }
+    }
+
+    try {
+      Uint8List? writtenBytes;
+      final ret = await _saveFileToBytes(file, (bytes) async {
+        writtenBytes = bytes;
+        return await fileSource.contentWrite(bytes, metadata: null);
+      });
+      // First, before anything else that could throw, and so before the mark
+      // this save holds can be released by one. The bytes are at the origin
+      // now; until they are installed, the open file still carries the content
+      // it was read from, and that is indistinguishable — to
+      // [_isUnchangedSinceOpened] — from a file nobody has saved. Anything
+      // throwing in between used to leave exactly that: the origin holding the
+      // new master password, the open file looking untouched and free to be
+      // replaced by content fetched before the save, and the user looking at
+      // an error.
+      //
+      // The conflict branch below already had this order.
+      await _syncAutofillMirrorAfterSave(file, writtenBytes, ret);
+      analytics.events.trackSave(
+        type: fileSource.typeDebug,
+        value: ret.content.length,
+      );
+      analytics.trackTiming(
+        'saveFileSize',
+        ret.content.length,
+        category: 'fileSize',
+        label: 'save',
+      );
+      await updateQuickUnlock();
+      return ret;
+    } on StorageConflictException catch (e, stackTrace) {
+      _logger.fine(
+        'Got conflict while writing file. Trying to merge.',
+        e,
+        stackTrace,
+      );
+      final content = await fileSource.content(updateCache: false).last;
+      final remoteFile = await kdbxFormat.read(content.content, oldCredentials);
+      final mergeResult = file.merge(remoteFile);
+      try {
+        _logger.fine('mergeResult: $mergeResult');
+        Uint8List? writtenBytes;
+        final ret = await _saveFileToBytes(file, (bytes) async {
+          writtenBytes = bytes;
+          return await fileSource.contentWrite(
+            bytes,
+            metadata: content.metadata,
+          );
+        });
+        await _syncAutofillMirrorAfterSave(file, writtenBytes, ret);
+        delegate?.conflictMerged(fileSource, file, mergeResult);
+        analytics.events.trackSaveConflict(
+          type: fileSource.typeDebug,
+          value: mergeResult.totalChanges(),
+          success: true,
+        );
+        analytics.events.trackSave(
+          type: fileSource.typeDebug,
+          value: ret.content.length,
+        );
+        analytics.trackTiming(
+          'saveFileSize',
+          ret.content.length,
+          category: 'fileSize',
+          label: 'save',
+        );
+        await updateQuickUnlock();
+        return ret;
+      } catch (e) {
+        analytics.events.trackSaveConflict(
+          type: fileSource.typeDebug,
+          value: mergeResult.totalChanges(),
+          success: false,
+        );
+        rethrow;
+      }
+    }
+  }
+
+  KdbxOpenedFile fileForKdbxFile(KdbxFile file) =>
+      _openedFilesByKdbxFile[file] ??
+      (() {
+        throw StateError('Missing file source for kdbxFile.');
+      })();
+
+  KdbxOpenedFile? fileForFileSource(FileSource fileSource) =>
+      _openedFiles.value[fileSource];
+
+  /// The entry [file] is open under right now, or null if it is not open.
+  ///
+  /// By identity and straight out of [_openedFiles], rather than through
+  /// [_openedFilesByKdbxFile], which a stream listener keeps up to date and is
+  /// therefore a microtask behind; and rather than by [FileSource], which a
+  /// [saveAs] to a different source changes.
+  KdbxOpenedFile? _openedFileFor(KdbxFile file) {
+    for (final opened in _openedFiles.value.values) {
+      if (identical(opened.kdbxFile, file)) {
+        return opened;
+      }
+    }
+    return null;
+  }
+
+  /// Where [file] was opened from, or null if it is not open any more - unlike
+  /// [fileForKdbxFile], which throws a `StateError`. For the callers which run
+  /// long after the action they belong to, such as a snackbar's undo.
+  FileSource? fileSourceForKdbxFile(KdbxFile file) =>
+      _openedFilesByKdbxFile[file]?.fileSource;
+
+  Future<KdbxOpenedFile> saveAs(
+    KdbxOpenedFile oldFile,
+    FileSource output,
+  ) async {
+    // No mark of its own: the one [saveFile] leaves behind covers the rest of
+    // this as well. That matters because the file stays open under the *old*
+    // source until [_savedAs] re-keys it, and a background load for that old
+    // source is still running until then.
+    final content = await saveFile(oldFile.kdbxFile, toFileSource: output);
+    return await _savedAs(oldFile, output, content);
+  }
+
+  Future<KdbxOpenedFile> _savedAs(
+    KdbxOpenedFile oldFile,
+    FileSource output,
+    FileContent fileContent,
+  ) async {
+    final oldSource = oldFile.fileSource;
+    final databaseName = oldFile.kdbxFile.body.meta.databaseName.get();
+    final newOpenedFile = await appDataBloc.openedFile(
+      output,
+      name: databaseName,
+      oldFile: oldFile.openedFile,
+    );
+    final newFile = KdbxOpenedFile(
+      fileSource: output,
+      openedFile: newOpenedFile,
+      kdbxFile: oldFile.kdbxFile,
+      kdbxFileContent: fileContent,
+    );
+    _openedFiles.add(
+      OpenedKdbxFiles({
+        ...Map.fromEntries(
+          _openedFiles.value._files.entries.where(
+            (entry) => entry.key != oldSource,
+          ),
+        ),
+        newFile.fileSource: newFile,
+      }),
+    );
+    // Quick unlock is keyed by file source, so it has to follow the move.
+    if (_openedFilesQuickUnlock.remove(oldSource)) {
+      _openedFilesQuickUnlock.add(output);
+      try {
+        await _updateQuickUnlockStore();
+      } on AuthException catch (e, stackTrace) {
+        if (e.code == AuthExceptionCode.userCanceled) {
+          _logger.warning(
+            'User cancelled saving quick unlock. ignoring for now.',
+            e,
+            stackTrace,
+          );
+        } else {
+          rethrow;
+        }
+      }
+    }
+    // Everything else keyed by the source has to follow it too, or [close]
+    // removes the new source and leaves the old entry behind for the life of
+    // the process. For these two that means a database the user answered
+    // "later" for is never asked about again, even on reopening the original
+    // file, which is the opposite of what [_duplicateUuidsAnswered] promises.
+    if (_duplicateUuidsPending.remove(oldSource)) {
+      _duplicateUuidsPending.add(output);
+    }
+    if (_duplicateUuidsAnswered.remove(oldSource)) {
+      _duplicateUuidsAnswered.add(output);
+    }
+    return newFile;
+  }
+
+  Future<KdbxOpenedFile> saveAsNewFile(
+    KdbxOpenedFile oldFile,
+    CloudStorageSelectorSaveResult createFileInfo,
+    CloudStorageProvider cs,
+  ) => _markedSave(oldFile.kdbxFile, () async {
+    // Marked here rather than relying on [saveFile], which this does not go
+    // through — it serializes the file itself.
+    return await _saveFileToBytes(oldFile.kdbxFile, (bytes) async {
+      final entity = await cs.createEntity(createFileInfo, bytes);
+      final lastContent = entity.lastContent!;
+      assert(bytes == lastContent.content);
+      return await _savedAs(oldFile, entity, lastContent);
+    });
+  });
+
+  Future<FileSource> saveLocally(FileSource? source) async {
+    final file = _openedFiles.value[source];
+    if (file == null) {
+      throw StateError('file for $source is not open.');
+    }
+    final databaseName = file.kdbxFile.body.meta.databaseName.get()!;
+    final localSource = await _localFileSourceForDbName(databaseName);
+    return (await saveAs(file, localSource)).fileSource;
+  }
+
+  Map<String, KdbxEntry>? _entryUuidLookup;
+
+  KdbxEntry? findEntryByUuid(String uuid) {
+    final entryUuidLookup = _entryUuidLookup ??= Map.fromEntries(
+      openedFilesKdbx.expand(
+        (file) => file.body.rootGroup.getAllEntries().map(
+          (e) => MapEntry(e.uuid.uuid, e),
+        ),
+      ),
+    );
+
+    return entryUuidLookup[uuid];
+  }
+
+  void clearEntryByUuidLookup() => _entryUuidLookup = null;
+
+  Stream<ReloadStatus> reload(KdbxOpenedFile file) async* {
+    // The merge below works on the open database itself, so unsaved edits are
+    // merged along with everything else and stay dirty. Do not serialize the
+    // file first: `KdbxFile.save` marks every object clean, and there is no
+    // way to mark them dirty again from here (`KdbxFile.dirtyObject` alone
+    // leaves the objects themselves clean, so a later save could never clear
+    // the file again).
+    //
+    // A reload merges origin content into the open database, which makes
+    // anything the origin handed out earlier stale as surely as a save would,
+    // so a background load must not take this file for one nobody has touched.
+    // The mark stays for the rest of the file's life.
+    _markSaveAttempted(file.kdbxFile);
+    yield ReloadStatus.downloading;
+    final reloadedContent = await file.fileSource.content().last;
+    assert(reloadedContent.source == FileContentSource.origin);
+    if (ByteUtils.eq(reloadedContent.content, file.kdbxFileContent.content)) {
+      yield ReloadStatus.didNotChange;
+      return;
+    }
+
+    // try loading the new file.
+    yield ReloadStatus.decrypting;
+    final readArgs = KdbxReadArgs(
+      reloadedContent.content,
+      file.kdbxFile.credentials,
+    );
+    final kdbxReadFile = await readKdbxFile(kdbxFormat, readArgs);
+
+    _logger.info('\n\n\n===========\n\n\n');
+    _logger.info('starting merge.');
+    // An unsaved edit which the other copy has a newer version of is kept as
+    // a history revision by the merge itself, and held back from the history
+    // limits until the next save writes it out - see kdbx 2.7.0, which is
+    // where that moved to.
+    file.kdbxFile.merge(kdbxReadFile.file!);
+
+    _logger.info('\n\nDONE MERGE\n\n\n\n');
+
+    yield ReloadStatus.merged;
+  }
+
+  Future<AttachmentProvider> attachmentProviderForFileSource(
+    KdbxFile file,
+  ) async {
+    final appData = await appDataBloc.store.load();
+    if (!appData.authPassCloudAttachmentsOrDefault) {
+      _logger.info('AuthPass Cloud Attachments disabled.');
+      return AttachmentProviderLocal();
+    }
+    final openedFile = fileForKdbxFile(file);
+    final fs = openedFile.fileSource;
+    if (fs is! FileSourceCloudStorage) {
+      return AttachmentProviderLocal();
+    }
+    final provider = fs.provider;
+    if (provider is! AuthPassCloudProvider) {
+      return AttachmentProviderLocal();
+    }
+    return AttachmentProviderAuthPassCloud(
+      kdbxBloc: this,
+      fs: fs,
+      provider: provider,
+    );
+  }
+
+  AuthPassExternalAttachment? attachmentInfo(KdbxBinary binary) {
+    if (!attachmentIsFromCloud(binary)) {
+      return null;
+    }
+    final data = binary.value.sublist(
+      AuthPassExternalAttachment.prefixIdentifierBytes.length,
+    );
+    final infoJson = json.decode(utf8.decode(data)) as Map<String, dynamic>;
+    return AuthPassExternalAttachment.fromJson(infoJson);
+  }
+
+  bool attachmentIsFromCloud(KdbxBinary binary) {
+    final cloudId = AuthPassExternalAttachment.prefixIdentifierBytes;
+    if (binary.value.length < cloudId.length) {
+      return false;
+    }
+    return ByteUtils.eq(binary.value.sublist(0, cloudId.length), cloudId);
+  }
+}
+
+abstract class AttachmentProvider {
+  Future<Uint8List> readAttachmentBytes(KdbxFile file, KdbxBinary binary);
+  Future<void> attachFile({
+    required KdbxEntry entry,
+    required String fileName,
+    required Uint8List bytes,
+  });
+}
+
+class AttachmentProviderLocal extends AttachmentProvider {
+  @override
+  Future<Uint8List> readAttachmentBytes(
+    KdbxFile file,
+    KdbxBinary binary,
+  ) async {
+    return binary.value;
+  }
+
+  @override
+  Future<void> attachFile({
+    required KdbxEntry entry,
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    entry.createBinary(
+      isProtected: false,
+      name: fileName,
+      bytes: bytes,
+    );
+  }
+}
+
+class AttachmentProviderAuthPassCloud extends AttachmentProvider {
+  AttachmentProviderAuthPassCloud({
+    required this.kdbxBloc,
+    required this.provider,
+    required this.fs,
+  });
+
+  final KdbxBloc kdbxBloc;
+  final AuthPassCloudProvider provider;
+  final FileSourceCloudStorage fs;
+
+  @override
+  Future<void> attachFile({
+    required KdbxEntry entry,
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    final attached = await attachFileToCloud(
+      entry: entry,
+      fileName: fileName,
+      bytes: bytes,
+    );
+    if (attached) {
+      return;
+    }
+    entry.createBinary(
+      isProtected: false,
+      name: fileName,
+      bytes: bytes,
+    );
+  }
+
+  Future<bool> attachFileToCloud({
+    required KdbxEntry entry,
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    _logger.info('Lets try AuthPass Cloud Attachments.');
+    try {
+      final attachmentInfo = await provider.createAttachment(
+        fileSource: fs,
+        name: fileName,
+        bytes: bytes,
+      );
+      final info = [
+        attachmentInfo.identifier,
+        json.encode(attachmentInfo.toJson()),
+      ].join();
+      entry.createBinary(
+        isProtected: false,
+        name: fileName,
+        bytes: utf8.encode(info),
+      );
+      return true;
+    } catch (e, stackTrace) {
+      _logger.severe('Error while uploading attachment.', e, stackTrace);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<Uint8List> readAttachmentBytes(
+    KdbxFile file,
+    KdbxBinary binary,
+  ) async {
+    final info = kdbxBloc.attachmentInfo(binary);
+    if (info == null) {
+      return binary.value;
+    }
+
+    return await provider.loadAttachment(info);
+  }
+}
+
+enum ReloadStatus {
+  error,
+  downloading,
+  decrypting,
+  didNotChange,
+  merged,
+}
+
+class KdbxReadArgs {
+  KdbxReadArgs(this.content, this.credentials);
+
+  final Uint8List content;
+  final Credentials credentials;
+}

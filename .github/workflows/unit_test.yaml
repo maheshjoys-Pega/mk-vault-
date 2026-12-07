@@ -1,0 +1,55 @@
+name: unit test with coverage
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  unit_test:
+    runs-on: ubuntu-latest
+
+    # Service containers to run with `container-job`
+    services:
+      # Label used to access the service container
+      webdav:
+        # Docker Hub image
+        image: bytemark/webdav
+        ports:
+          - "10280:80"
+        env:
+          AUTH_TYPE: Digest
+          USERNAME: authpass
+          PASSWORD: authpa55
+
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          submodules: true
+      # `flutter test` builds native assets, and one of the transitive
+      # dependencies (cnativeapi) has a build hook that asks pkg-config for
+      # gtk+-3.0, x11 and xi. Without the headers the whole run fails before a
+      # single test executes, even though nothing here renders anything.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+          pkg-config \
+          libgtk-3-dev libx11-dev libxi-dev
+      # The key is what puts test/_testSecrets.json on disk. Absent — on a
+      # fork's pull request — the tests that need it are the ones that skip.
+      - name: ci-install-deps
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: "./authpass/_tools/ci-install-deps.sh android"
+      - run: authpass/_tools/test-coverage.sh
+      - name: Coveralls
+        uses: coverallsapp/github-action@master
+        env:
+          COVERALLS_FLAG_NAME: Unit
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path-to-lcov: authpass/coverage/lcov.info
+          base-path: authpass
