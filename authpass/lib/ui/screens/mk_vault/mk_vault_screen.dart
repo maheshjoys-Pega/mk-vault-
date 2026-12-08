@@ -3,19 +3,23 @@ import 'dart:io' as io;
 
 import 'package:authpass/bloc/kdbx_bloc.dart';
 import 'package:authpass/ui/screens/about.dart';
-import 'package:authpass/ui/screens/mk_vault/mk_unlock_screen.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_fields.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_theme.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_unlock_screen.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_vault_detail.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_vault_widgets.dart';
 import 'package:authpass/ui/screens/preferences.dart';
+import 'package:authpass/utils/mk_social_seed.dart';
 import 'package:authpass/utils/mk_vault_services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:kdbx/kdbx.dart';
+import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
+
+final _logger = Logger('mk_vault_screen');
 
 enum _MkView { all, favorites, recent, group, type, trash, security, backup }
 
@@ -35,6 +39,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
   final FocusNode _searchFocus = FocusNode();
   StreamSubscription<KdbxFile>? _saveSubscription;
   final Set<KdbxFile> _backedUpOnOpen = {};
+  final Set<KdbxFile> _socialSeeded = {};
 
   _MkView _view = _MkView.all;
   KdbxGroup? _group;
@@ -178,6 +183,38 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     });
   }
 
+  /// Seeds the default Social category (Facebook, Instagram, X, Gmail
+  /// with brand icons) into a freshly opened vault file, for new and
+  /// existing vaults alike, and saves the file when anything was added.
+  Future<void> _seedSocial(KdbxFile file) async {
+    try {
+      final icons = <String, Uint8List>{};
+      for (final def in mkSocialDefaults) {
+        try {
+          final data = await rootBundle.load(def.iconAsset);
+          icons[def.iconAsset] = data.buffer.asUint8List(
+            data.offsetInBytes,
+            data.lengthInBytes,
+          );
+        } catch (e, stackTrace) {
+          _logger.warning(
+            'Brand icon ${def.iconAsset} could not be loaded.',
+            e,
+            stackTrace,
+          );
+        }
+      }
+      if (mkEnsureSocialDefaults(file, iconPngByAsset: icons)) {
+        await _bloc.saveFile(file);
+        if (mounted) {
+          setState(() {});
+        }
+      }
+    } catch (e, stackTrace) {
+      _logger.warning('Seeding the Social category failed.', e, stackTrace);
+    }
+  }
+
   Future<void> _saveAll() async {
     var saved = 0;
     for (final file in _files) {
@@ -301,6 +338,9 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   unawaited(MkVaultServices.createBackup(local));
                 }
               }
+              if (_socialSeeded.add(file)) {
+                unawaited(_seedSocial(file));
+              }
             }
             return Focus(
               onKeyEvent: (node, event) {
@@ -314,6 +354,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               },
               child: Column(
                 children: [
+                  _topBar(),
+                  const Divider(height: 1),
                   Expanded(
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -358,6 +400,124 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
         ),
       ),
     );
+  }
+
+  // --------------------------------------------------------------- top bar
+
+  /// The app top bar: brand on the left, the Actions menu on the right.
+  /// Settings, Security Center, Backup & Restore and About live in that
+  /// menu (Mahesh, Dec 8, 2026) so the sidebar carries only item
+  /// navigation.
+  Widget _topBar() {
+    return Container(
+      height: 56,
+      color: MkColors.panel,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              gradient: MkColors.goldGradient,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: const Icon(
+              Icons.lock,
+              color: Color(0xFF1A1408),
+              size: 18,
+            ),
+          ),
+          const SizedBox(width: 11),
+          const Text(
+            'MK Vault',
+            style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+          ),
+          const Spacer(),
+          PopupMenuButton<String>(
+            color: MkColors.panelLight,
+            tooltip: 'Actions',
+            onSelected: _onActionSelected,
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'settings',
+                child: Row(
+                  children: [
+                    Icon(Icons.tune, size: 19),
+                    SizedBox(width: 12),
+                    Text('Settings'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'security',
+                child: Row(
+                  children: [
+                    Icon(Icons.shield_outlined, size: 19),
+                    SizedBox(width: 12),
+                    Text('Security Center'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'backup',
+                child: Row(
+                  children: [
+                    Icon(Icons.cloud_upload_outlined, size: 19),
+                    SizedBox(width: 12),
+                    Text('Backup & Restore'),
+                  ],
+                ),
+              ),
+              PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'about',
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, size: 19),
+                    SizedBox(width: 12),
+                    Text('About / Check for updates'),
+                  ],
+                ),
+              ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: MkColors.panelLight,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: MkColors.cardBorder),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.more_horiz, size: 19, color: MkColors.gold),
+                  SizedBox(width: 8),
+                  Text(
+                    'Actions',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  Icon(Icons.arrow_drop_down, size: 19),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _onActionSelected(String value) {
+    switch (value) {
+      case 'settings':
+        Navigator.of(context).push(PreferencesScreen.route());
+      case 'security':
+        _select(_MkView.security);
+      case 'backup':
+        _select(_MkView.backup);
+      case 'about':
+        AuthPassAboutDialog.openDialog(context);
+    }
   }
 
   // --------------------------------------------------------------- sidebar
@@ -524,40 +684,6 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   count: trashed,
                   selected: _view == _MkView.trash,
                   onTap: () => _select(_MkView.trash),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Column(
-              children: [
-                _sideItem(
-                  icon: Icons.tune,
-                  label: 'Settings',
-                  selected: false,
-                  onTap: () => Navigator.of(
-                    context,
-                  ).push(PreferencesScreen.route()),
-                ),
-                _sideItem(
-                  icon: Icons.shield_outlined,
-                  label: 'Security Center',
-                  selected: _view == _MkView.security,
-                  onTap: () => _select(_MkView.security),
-                ),
-                _sideItem(
-                  icon: Icons.cloud_upload_outlined,
-                  label: 'Backup & Restore',
-                  selected: _view == _MkView.backup,
-                  onTap: () => _select(_MkView.backup),
-                ),
-                _sideItem(
-                  icon: Icons.info_outline,
-                  label: 'About / Check for updates',
-                  selected: false,
-                  onTap: () => AuthPassAboutDialog.openDialog(context),
                 ),
               ],
             ),
