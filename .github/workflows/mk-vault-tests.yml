@@ -1,0 +1,101 @@
+name: MK Vault Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  test-authpass:
+    name: Test authpass app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.0 stable
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Fetch dependencies
+        working-directory: authpass
+        run: flutter pub get
+
+      - name: Analyze
+        continue-on-error: true
+        working-directory: authpass
+        run: flutter analyze
+
+      - name: Run authpass tests
+        working-directory: authpass
+        run: flutter test
+
+  test-kdbx:
+    name: Test kdbx.dart package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.0 stable
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Fetch dependencies
+        working-directory: deps/kdbx.dart
+        run: dart pub get
+
+      - name: Run kdbx.dart tests
+        working-directory: deps/kdbx.dart
+        run: dart test
+
+  test-autofill-shared:
+    name: Test autofill_shared package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.0 stable
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Fetch dependencies
+        working-directory: autofill_shared
+        run: dart pub get
+
+      - name: Run autofill_shared tests
+        working-directory: autofill_shared
+        run: dart test
+
+  test-autofill-module:
+    name: Test autofill_module package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.0 stable
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Fetch dependencies
+        working-directory: autofill_module
+        run: flutter pub get
+
+      - name: Run autofill_module tests
+        working-directory: autofill_module
+        run: flutter test
