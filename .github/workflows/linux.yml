@@ -54,7 +54,7 @@ jobs:
       run: >-
         ./authpass/_tools/ship.sh secrets exec --keystore upload --api-key upload --
         ./authpass/_tools/ci-release.sh ${{ matrix.flavor }}
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: ${{ steps.buildapk.outputs.outputfilename }}
         path: authpass/${{ steps.buildapk.outputs.outputpath }}
@@ -109,7 +109,7 @@ jobs:
       with:
         snap: ${{ steps.snapcraft.outputs.snap }}
         release: edge
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: authpass-${{ steps.buildapk.outputs.appversion }}_${{ steps.buildapk.outputs.appbuildnumber }}-snap
         path: ${{ steps.snapcraft.outputs.snap }}

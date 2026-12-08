@@ -36,7 +36,7 @@ jobs:
         run: flutter build windows --release -t lib/env/development.dart --dart-define=AUTHPASS_WIN_AUTOUPDATE=false
 
       - name: Upload the MK Vault Windows build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: MK-Vault-Windows
           path: authpass/build/windows/x64/runner/Release

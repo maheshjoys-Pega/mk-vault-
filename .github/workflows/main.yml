@@ -90,7 +90,7 @@ jobs:
       run: >-
         ./authpass/_tools/ship.sh secrets exec --keystore upload --api-key upload --
         ./authpass/_tools/upload-artifact.sh authpass/${{ steps.buildapk.outputs.outputpath }}
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       if: ${{ steps.buildapk.outputs.outputfilename != null }}
       with:
         name: ${{ steps.buildapk.outputs.outputfilename }}
