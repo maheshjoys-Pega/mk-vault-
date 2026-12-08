@@ -374,8 +374,6 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               },
               child: Column(
                 children: [
-                  _topBar(),
-                  const Divider(height: 1),
                   Expanded(
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -422,101 +420,94 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     );
   }
 
-  // --------------------------------------------------------------- top bar
+  // ---------------------------------------------------------- actions menu
 
-  /// The app top bar: just the Actions menu on the right. The brand
-  /// lives exactly once, in the sidebar header below (Mahesh, Dec 8,
-  /// 2026 — the name showed three times across the top before: window
-  /// title, this bar and the sidebar). Settings, Security Center,
-  /// Backup & Restore, Export to Excel and About live in the Actions
-  /// menu so the sidebar carries only item navigation.
-  Widget _topBar() {
-    return Container(
-      height: 48,
-      color: MkColors.panel,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Row(
-        children: [
-          const Spacer(),
-          PopupMenuButton<String>(
-            color: MkColors.panelLight,
-            tooltip: 'Actions',
-            onSelected: _onActionSelected,
-            itemBuilder: (context) => const [
-              PopupMenuItem(
-                value: 'settings',
-                child: Row(
-                  children: [
-                    Icon(Icons.tune, size: 18),
-                    SizedBox(width: 11),
-                    Text('Settings'),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'security',
-                child: Row(
-                  children: [
-                    Icon(Icons.shield_outlined, size: 18),
-                    SizedBox(width: 11),
-                    Text('Security Center'),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'backup',
-                child: Row(
-                  children: [
-                    Icon(Icons.cloud_upload_outlined, size: 18),
-                    SizedBox(width: 11),
-                    Text('Backup & Restore'),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'export',
-                child: Row(
-                  children: [
-                    Icon(Icons.table_view_outlined, size: 18),
-                    SizedBox(width: 11),
-                    Text('Export to Excel'),
-                  ],
-                ),
-              ),
-              PopupMenuDivider(),
-              PopupMenuItem(
-                value: 'about',
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline, size: 18),
-                    SizedBox(width: 11),
-                    Text('About / Check for updates'),
-                  ],
-                ),
-              ),
+  /// The Actions menu button, at the right end of the list pane's
+  /// toolbar row. There is no separate top bar strip anymore (Mahesh,
+  /// Dec 8, 2026 — the v1.1.2 bar was a tall, empty strip once the
+  /// brand text moved out of it): the panes start directly under the
+  /// window title bar, and the brand lives exactly once, in the
+  /// sidebar header. Settings, Security Center, Backup & Restore,
+  /// Export to Excel and About live in this menu so the sidebar
+  /// carries only item navigation. The button is styled like the
+  /// All Categories dropdown beside it.
+  Widget _actionsButton() {
+    return PopupMenuButton<String>(
+      color: MkColors.panelLight,
+      tooltip: 'Actions',
+      onSelected: _onActionSelected,
+      itemBuilder: (context) => const [
+        PopupMenuItem(
+          value: 'settings',
+          child: Row(
+            children: [
+              Icon(Icons.tune, size: 18),
+              SizedBox(width: 11),
+              Text('Settings'),
             ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: MkColors.panelLight,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: MkColors.cardBorder),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.more_horiz, size: 18, color: MkColors.gold),
-                  SizedBox(width: 7),
-                  Text(
-                    'Actions',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  Icon(Icons.arrow_drop_down, size: 18),
-                ],
-              ),
-            ),
           ),
-        ],
+        ),
+        PopupMenuItem(
+          value: 'security',
+          child: Row(
+            children: [
+              Icon(Icons.shield_outlined, size: 18),
+              SizedBox(width: 11),
+              Text('Security Center'),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'backup',
+          child: Row(
+            children: [
+              Icon(Icons.cloud_upload_outlined, size: 18),
+              SizedBox(width: 11),
+              Text('Backup & Restore'),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'export',
+          child: Row(
+            children: [
+              Icon(Icons.table_view_outlined, size: 18),
+              SizedBox(width: 11),
+              Text('Export to Excel'),
+            ],
+          ),
+        ),
+        PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'about',
+          child: Row(
+            children: [
+              Icon(Icons.info_outline, size: 18),
+              SizedBox(width: 11),
+              Text('About / Check for updates'),
+            ],
+          ),
+        ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 10),
+        decoration: BoxDecoration(
+          color: MkColors.panelLight,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: MkColors.cardBorder),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.more_horiz, size: 18, color: MkColors.gold),
+            SizedBox(width: 7),
+            Text(
+              'Actions',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            Icon(Icons.arrow_drop_down, size: 18),
+          ],
+        ),
       ),
     );
   }
@@ -853,6 +844,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 10),
+                _actionsButton(),
               ],
             ),
           ),
