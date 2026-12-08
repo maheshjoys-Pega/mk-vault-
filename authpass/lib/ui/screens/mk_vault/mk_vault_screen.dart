@@ -359,7 +359,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     entry.label = '${mkServiceNameOf(template)} — ';
     final url = mkGet(template, KdbxKeyCommon.URL);
     if (url.isNotEmpty) {
-      mkSet(entry, KdbxKeyCommon.URL, url);
+      entry.setString(KdbxKeyCommon.URL, PlainValue(url));
     }
     if (template.customIcon != null) {
       entry.customIcon = template.customIcon;

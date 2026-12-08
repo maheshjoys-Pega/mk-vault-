@@ -733,20 +733,21 @@ class _RecoveryCodesRow extends StatelessWidget {
     );
   }
 }
-
-/// The add / edit form for one item. It edits the entry's fields in place;
-/// the caller saves the vault after the dialog reports a change.
+/// The add / edit form for one item. Fields come from the type's field spec
+/// (see mk_fields.dart); every extra string field already on the entry is
+/// offered as well, so nothing the full editor can set is hidden here.
 class MkEntryEditDialog extends StatefulWidget {
   const MkEntryEditDialog({super.key, required this.entry});
 
   final KdbxEntry entry;
 
-  static Future<bool?> show(BuildContext context, {required KdbxEntry entry}) {
-    return showDialog<bool>(
-      context: context,
-      builder: (context) => MkEntryEditDialog(entry: entry),
-    );
-  }
+  static Future<bool?> show(
+    BuildContext context, {
+    required KdbxEntry entry,
+  }) => showDialog<bool>(
+    context: context,
+    builder: (context) => MkEntryEditDialog(entry: entry),
+  );
 
   @override
   State<MkEntryEditDialog> createState() => _MkEntryEditDialogState();
@@ -754,91 +755,122 @@ class MkEntryEditDialog extends StatefulWidget {
 
 class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
   late final MkItemType _type;
-  late final Map<String, TextEditingController> _controllers;
-  late bool _favorite;
-
-  KdbxEntry get entry => widget.entry;
+  late final TextEditingController _title;
+  late final Map<MkField, TextEditingController> _controllers;
+  late final TextEditingController _otpController;
+  late final String _otpInitial;
+  KdbxGroup? _group;
 
   @override
   void initState() {
     super.initState();
+    final entry = widget.entry;
     _type = mkTypeOf(entry);
-    _favorite = mkIsFavorite(entry);
+    _title = TextEditingController(text: entry.label ?? '');
     _controllers = {
       for (final field in mkFieldsFor(_type))
-        field.key.toString(): TextEditingController(
-          text: mkGet(entry, field.key),
-        ),
+        field: TextEditingController(text: mkGet(entry, field.key)),
     };
-    if (_type == MkItemType.login) {
-      // OTP is edited as the full secret/URI in the shared field list.
-      _controllers[MkKeys.otpSecret] = TextEditingController(
-        text: mkGet(entry, MkKeys.otpSecret),
-      );
-    }
+    _otpInitial = mkOtpSecret(entry);
+    _otpController = TextEditingController(text: _otpInitial);
+    _group = entry.parent;
   }
 
   @override
   void dispose() {
+    _title.dispose();
     for (final controller in _controllers.values) {
       controller.dispose();
     }
+    _otpController.dispose();
     super.dispose();
   }
 
+  List<KdbxGroup> get _allGroups =>
+      widget.entry.file.body.rootGroup.getAllGroups();
+
+  String _groupLabel(KdbxGroup group) =>
+      group.breadcrumbs.map((g) => g.name.get() ?? '').join(' / ');
+
   void _save() {
-    for (final field in mkFieldsFor(_type)) {
-      final text = _controllers[field.key.toString()]!.text.trim();
-      mkSet(entry, field.key, text);
+    final entry = widget.entry;
+    entry.label = _title.text.trim().isEmpty ? null : _title.text.trim();
+    for (final field in _controllers.keys) {
+      mkSet(entry, field, _controllers[field]!.text);
     }
     if (_type == MkItemType.login) {
-      mkSet(entry, MkKeys.otpSecret, _controllers[MkKeys.otpSecret]!.text.trim());
+      final otp = _otpController.text.trim();
+      if (otp != _otpInitial) {
+        if (otp.isEmpty) {
+          entry.removeString(MkKeys.otp);
+          entry.removeString(MkKeys.otpAuth);
+        } else {
+          entry.setString(MkKeys.otp, ProtectedValue.fromString(otp));
+          entry.removeString(MkKeys.otpAuth);
+        }
+      }
     }
-    mkSetFavorite(entry, _favorite);
+    final targetGroup = _group;
+    if (targetGroup != null && targetGroup != entry.parent) {
+      entry.file.move(entry, targetGroup);
+    }
     Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final fields = mkFieldsFor(_type);
+    final entry = widget.entry;
     return AlertDialog(
-      title: Text('${entry.label?.isEmpty ?? true ? 'Add' : 'Edit'} ${_type.label}'),
+      title: Text('${_type.label} — ${entry.label ?? 'New item'}'),
       content: SizedBox(
-        width: 480,
+        width: 490,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final field in fields)
+              TextField(
+                controller: _title,
+                decoration: const InputDecoration(labelText: 'Title'),
+                autofocus: true,
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<KdbxGroup>(
+                initialValue: _group,
+                decoration: const InputDecoration(labelText: 'Category'),
+                items: [
+                  for (final group in _allGroups)
+                    DropdownMenuItem(
+                      value: group,
+                      child: Text(_groupLabel(group)),
+                    ),
+                ],
+                onChanged: (group) => setState(() => _group = group),
+              ),
+              const SizedBox(height: 8),
+              for (final field in _controllers.keys)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: field.protected
-                      ? _ProtectedTextField(
-                          controller: _controllers[field.key.toString()]!,
-                          label: field.label,
-                        )
-                      : TextField(
-                          controller: _controllers[field.key.toString()]!,
-                          maxLines: field.multiline ? 3 : 1,
-                          decoration: InputDecoration(
-                            labelText: field.label,
-                            border: const OutlineInputBorder(),
-                          ),
-                        ),
+                  padding: const EdgeInsets.only(top: 12),
+                  child: _fieldEditor(field, _controllers[field]!),
                 ),
               if (_type == MkItemType.login)
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: _ProtectedTextField(
-                    controller: _controllers[MkKeys.otpSecret]!,
-                    label: 'OTP Secret / otpauth URI',
+                  padding: const EdgeInsets.only(top: 12),
+                  child: _fieldEditor(
+                    MkField(
+                      MkKeys.otp,
+                      'OTP / 2FA Secret',
+                      Icons.apps,
+                      protected: true,
+                    ),
+                    _otpController,
                   ),
                 ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Favourite'),
-                value: _favorite,
-                onChanged: (value) => setState(() => _favorite = value),
+              const SizedBox(height: 8),
+              const Text(
+                'Tip: the full editor (detail panel menu) can also edit '
+                'attachments, icons and every other field.',
+                style: TextStyle(color: MkColors.textMuted, fontSize: 11),
               ),
             ],
           ),
@@ -853,16 +885,32 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
       ],
     );
   }
+
+  Widget _fieldEditor(MkField field, TextEditingController controller) {
+    if (field.key == MkKeys.documentType) {
+      final current = controller.text;
+      return DropdownButtonFormField<String>(
+        initialValue: mkDocumentTypes.contains(current) ? current : null,
+        decoration: InputDecoration(
+          labelText: field.label,
+          prefixIcon: Icon(field.icon),
+        ),
+        items: [
+          for (final type in mkDocumentTypes)
+            DropdownMenuItem(value: type, child: Text(type)),
+        ],
+        onChanged: (value) => controller.text = value ?? '',
+      );
+    }
+    return _ProtectedTextField(field: field, controller: controller);
+  }
 }
 
-/// A text field for protected values (passwords, PINs, CVV, OTP secrets):
-/// starts hidden with the same show/hide eye as the detail panel, so
-/// secrets are never typed or read in plain sight by default.
 class _ProtectedTextField extends StatefulWidget {
-  const _ProtectedTextField({required this.controller, required this.label});
+  const _ProtectedTextField({required this.field, required this.controller});
 
+  final MkField field;
   final TextEditingController controller;
-  final String label;
 
   @override
   State<_ProtectedTextField> createState() => _ProtectedTextFieldState();
@@ -873,24 +921,31 @@ class _ProtectedTextFieldState extends State<_ProtectedTextField> {
 
   @override
   Widget build(BuildContext context) {
+    final field = widget.field;
     return TextField(
       controller: widget.controller,
-      obscureText: !_visible,
+      obscureText: field.protected && !_visible,
+      maxLines: field.multiline ? 4 : 1,
       decoration: InputDecoration(
-        labelText: widget.label,
-        border: const OutlineInputBorder(),
-        suffixIcon: IconButton(
-          icon: Icon(
-            _visible ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-          ),
-          tooltip: _visible ? 'Hide' : 'Show',
-          onPressed: () => setState(() => _visible = !_visible),
-        ),
+        labelText: field.label,
+        prefixIcon: Icon(field.icon),
+        suffixIcon: field.protected
+            ? IconButton(
+                icon: Icon(
+                  _visible
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                onPressed: () => setState(() => _visible = !_visible),
+              )
+            : null,
       ),
     );
   }
 }
 
+/// Reads the [KdbxBloc] out of the widget tree — small helper so the detail
+/// panel and dialogs do not each repeat the lookup.
 extension MkBlocContext on BuildContext {
-  KdbxBloc get kdbxBloc => read<KdbxBloc>();
+  KdbxBloc get mkKdbxBloc => read<KdbxBloc>();
 }
