@@ -32,14 +32,15 @@ const String mkSocialGroupName = 'Social';
 /// The four default Social entries (Mahesh, Dec 8, 2026). The Instagram
 /// handle comes from his Drive documents (tagged in his wife's posts in
 /// the relationship proof file); the Gmail address is his personal
-/// account. No Facebook or X login ID appears in his documents, so those
-/// two are seeded without a username.
+/// account; the Facebook username was verified from his own connected
+/// Facebook account. No X login ID appears anywhere, so X is seeded
+/// without a username.
 @NonNls
 const List<MkSocialDefault> mkSocialDefaults = [
   MkSocialDefault(
     title: 'Facebook',
-    username: '',
-    url: 'https://www.facebook.com',
+    username: 'maheshjoyss',
+    url: 'https://www.facebook.com/maheshjoyss',
     iconAsset: 'assets/mk_vault_icons/facebook.png',
   ),
   MkSocialDefault(
@@ -89,13 +90,11 @@ bool mkEnsureSocialDefaults(
     _logger.fine('Created the Social category.');
   }
   for (final def in mkSocialDefaults) {
-    final existing = group
-        .getAllEntries()
-        .firstWhereOrNull(
-          (e) =>
-              !mkIsTrashed(e) &&
-              (e.label ?? '').toLowerCase() == def.title.toLowerCase(),
-        );
+    final existing = group.getAllEntries().firstWhereOrNull(
+      (e) =>
+          !mkIsTrashed(e) &&
+          (e.label ?? '').toLowerCase() == def.title.toLowerCase(),
+    );
     final iconBytes = iconPngByAsset[def.iconAsset];
     if (existing == null) {
       final entry = KdbxEntry.create(file, group);

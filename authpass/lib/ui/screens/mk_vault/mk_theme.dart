@@ -46,6 +46,10 @@ ThemeData mkVaultTheme() {
           fontFamily: 'Mali',
           bodyColor: MkColors.textPrimary,
           displayColor: MkColors.textPrimary,
+          // Mahesh (Dec 8, 2026): the whole app steps one size down, in
+          // line with the minimal theme. Explicit font sizes in the MK
+          // screens were scaled by the same factor.
+          fontSizeFactor: 0.9,
         )
         .copyWith(
           // Mahesh's app rule: SemiBold body, Bold headings.
@@ -60,6 +64,7 @@ ThemeData mkVaultTheme() {
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: MkColors.panelLight,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
         borderSide: const BorderSide(color: MkColors.cardBorder),
@@ -75,6 +80,9 @@ ThemeData mkVaultTheme() {
       hintStyle: const TextStyle(color: MkColors.textMuted),
     ),
     iconTheme: const IconThemeData(color: MkColors.textMuted),
+    // Compact density tightens buttons, chips and list tiles a step, so
+    // the smaller type does not sit inside bulky containers.
+    visualDensity: VisualDensity.compact,
     scrollbarTheme: ScrollbarThemeData(
       thumbColor: WidgetStateProperty.all(MkColors.cardBorder),
     ),

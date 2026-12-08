@@ -199,22 +199,22 @@ class _MkFieldRowState extends State<MkFieldRow> {
         ? '•' * 14
         : value;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
+      padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           SizedBox(
-            width: 190,
+            width: 172,
             child: Row(
               children: [
-                Icon(field.icon, size: 19, color: MkColors.textMuted),
-                const SizedBox(width: 10),
+                Icon(field.icon, size: 18, color: MkColors.textMuted),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Text(
                     field.label,
                     style: const TextStyle(
                       color: MkColors.textMuted,
-                      fontSize: 13.5,
+                      fontSize: 12,
                     ),
                   ),
                 ),
@@ -223,7 +223,7 @@ class _MkFieldRowState extends State<MkFieldRow> {
           ),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
                 color: MkColors.panelLight,
                 borderRadius: BorderRadius.circular(10),
@@ -235,7 +235,7 @@ class _MkFieldRowState extends State<MkFieldRow> {
                     child: Text(
                       display,
                       style: TextStyle(
-                        fontSize: 14.5,
+                        fontSize: 13,
                         color: value.isEmpty
                             ? MkColors.textMuted
                             : MkColors.textPrimary,
@@ -360,25 +360,25 @@ class _MkOtpRowState extends State<MkOtpRow> {
         ? '${_code.substring(0, 3)} ${_code.substring(3)}'
         : _code;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
+      padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         children: [
           SizedBox(
-            width: 190,
+            width: 172,
             child: Row(
               children: const [
-                Icon(Icons.apps, size: 19, color: MkColors.textMuted),
-                SizedBox(width: 10),
+                Icon(Icons.apps, size: 18, color: MkColors.textMuted),
+                SizedBox(width: 9),
                 Text(
                   'OTP / 2FA',
-                  style: TextStyle(color: MkColors.textMuted, fontSize: 13.5),
+                  style: TextStyle(color: MkColors.textMuted, fontSize: 12),
                 ),
               ],
             ),
           ),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               decoration: BoxDecoration(
                 color: MkColors.panelLight,
                 borderRadius: BorderRadius.circular(10),
@@ -389,7 +389,7 @@ class _MkOtpRowState extends State<MkOtpRow> {
                   Text(
                     _code.isEmpty ? 'Not set' : grouped,
                     style: TextStyle(
-                      fontSize: 19,
+                      fontSize: 17,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 2,
                       color: _code.isEmpty
@@ -400,7 +400,7 @@ class _MkOtpRowState extends State<MkOtpRow> {
                   const SizedBox(width: 12),
                   if (_code.isNotEmpty) ...[
                     CircularPercentIndicator(
-                      radius: 13,
+                      radius: 12,
                       lineWidth: 3,
                       percent: _period == 0 ? 0 : _secondsLeft / _period,
                       backgroundColor: MkColors.cardBorder,
@@ -416,7 +416,7 @@ class _MkOtpRowState extends State<MkOtpRow> {
                     const SizedBox(width: 4),
                     const Text(
                       's',
-                      style: TextStyle(color: MkColors.textMuted, fontSize: 12),
+                      style: TextStyle(color: MkColors.textMuted, fontSize: 11),
                     ),
                     const Spacer(),
                     IconButton(

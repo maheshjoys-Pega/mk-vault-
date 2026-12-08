@@ -173,38 +173,38 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
         body: Center(
           child: SingleChildScrollView(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 400),
+              constraints: const BoxConstraints(maxWidth: 380),
               child: Padding(
-                padding: const EdgeInsets.all(32),
+                padding: const EdgeInsets.all(28),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Center(
                       child: Container(
-                        width: 84,
-                        height: 84,
+                        width: 74,
+                        height: 74,
                         decoration: BoxDecoration(
                           gradient: MkColors.goldGradient,
-                          borderRadius: BorderRadius.circular(22),
+                          borderRadius: BorderRadius.circular(19),
                         ),
                         child: const Icon(
                           Icons.lock,
                           color: Color(0xFF1A1408),
-                          size: 42,
+                          size: 37,
                         ),
                       ),
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: 18),
                     const Text(
                       'MK Vault',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 30,
+                        fontSize: 27,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 7),
                     Text(
                       _source == null
                           ? 'Create a new vault or open an existing one'
@@ -212,10 +212,10 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: MkColors.textMuted,
-                        fontSize: 14.5,
+                        fontSize: 13,
                       ),
                     ),
-                    const SizedBox(height: 30),
+                    const SizedBox(height: 24),
                     if (_source != null) ...[
                       if (_recentSources.length > 1)
                         DropdownButtonFormField<FileSource>(
@@ -244,10 +244,10 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             color: MkColors.textMuted,
-                            fontSize: 13,
+                            fontSize: 11.5,
                           ),
                         ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: _password,
                         obscureText: _obscure,
@@ -273,11 +273,11 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             color: MkColors.danger,
-                            fontSize: 13.5,
+                            fontSize: 12,
                           ),
                         ),
                       ],
-                      const SizedBox(height: 22),
+                      const SizedBox(height: 18),
                       _goldButton(
                         label: 'Unlock',
                         busy: _busy,
@@ -334,9 +334,9 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
           backgroundColor: Colors.transparent,
           shadowColor: Colors.transparent,
           foregroundColor: const Color(0xFF1A1408),
-          minimumSize: const Size.fromHeight(52),
+          minimumSize: const Size.fromHeight(48),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(11),
           ),
         ),
         onPressed: busy ? null : onPressed,
@@ -352,7 +352,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
             : Text(
                 label,
                 style: const TextStyle(
-                  fontSize: 16.5,
+                  fontSize: 15,
                   fontWeight: FontWeight.w700,
                 ),
               ),

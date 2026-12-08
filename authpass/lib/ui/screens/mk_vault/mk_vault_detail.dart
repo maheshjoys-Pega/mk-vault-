@@ -41,7 +41,7 @@ class MkDetailPanel extends StatelessWidget {
         recoveryHeaderShown = true;
         children.add(
           const Padding(
-            padding: EdgeInsets.only(top: 14, bottom: 2),
+            padding: EdgeInsets.only(top: 12, bottom: 2),
             child: Row(
               children: [
                 Icon(Icons.shield_outlined, size: 18, color: MkColors.gold),
@@ -51,7 +51,7 @@ class MkDetailPanel extends StatelessWidget {
                   style: TextStyle(
                     color: MkColors.gold,
                     fontWeight: FontWeight.w700,
-                    fontSize: 14.5,
+                    fontSize: 13,
                   ),
                 ),
               ],
@@ -92,12 +92,12 @@ class MkDetailPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 22, 16, 6),
+            padding: const EdgeInsets.fromLTRB(20, 18, 14, 5),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                MkBrandTile(entry: entry, size: 62),
-                const SizedBox(width: 16),
+                MkBrandTile(entry: entry, size: 54),
+                const SizedBox(width: 13),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -105,7 +105,7 @@ class MkDetailPanel extends StatelessWidget {
                       Text(
                         entry.label ?? 'Untitled',
                         style: const TextStyle(
-                          fontSize: 24,
+                          fontSize: 21.5,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -114,7 +114,7 @@ class MkDetailPanel extends StatelessWidget {
                         '${mkCategoryOf(entry)} • ${type.label}',
                         style: const TextStyle(
                           color: MkColors.textMuted,
-                          fontSize: 13.5,
+                          fontSize: 12,
                         ),
                       ),
                     ],
@@ -167,16 +167,16 @@ class MkDetailPanel extends StatelessWidget {
               ],
             ),
           ),
-          const Divider(height: 24),
+          const Divider(height: 18),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 2, 24, 12),
+              padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
               children: children,
             ),
           ),
           const Divider(height: 1),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             child: Row(
               children: [
                 const Icon(
@@ -189,15 +189,15 @@ class MkDetailPanel extends StatelessWidget {
                   'Created:  ${created != null ? dateFormat.format(created) : '—'}',
                   style: const TextStyle(
                     color: MkColors.textMuted,
-                    fontSize: 12.5,
+                    fontSize: 11.5,
                   ),
                 ),
-                const SizedBox(width: 28),
+                const SizedBox(width: 22),
                 Text(
                   'Updated:  ${updated != null ? dateFormat.format(updated) : '—'}',
                   style: const TextStyle(
                     color: MkColors.textMuted,
-                    fontSize: 12.5,
+                    fontSize: 11.5,
                   ),
                 ),
               ],
@@ -270,7 +270,7 @@ class MkDetailPanel extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Password history'),
         content: SizedBox(
-          width: 460,
+          width: 430,
           child: history.isEmpty
               ? const Text('No older passwords are stored for this item yet.')
               : ListView.builder(
@@ -329,25 +329,25 @@ class _RecoveryCodesRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
+      padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         children: [
           SizedBox(
-            width: 190,
+            width: 172,
             child: Row(
               children: const [
-                Icon(Icons.key_outlined, size: 19, color: MkColors.textMuted),
-                SizedBox(width: 10),
+                Icon(Icons.key_outlined, size: 18, color: MkColors.textMuted),
+                SizedBox(width: 9),
                 Text(
                   'Recovery Codes',
-                  style: TextStyle(color: MkColors.textMuted, fontSize: 13.5),
+                  style: TextStyle(color: MkColors.textMuted, fontSize: 12),
                 ),
               ],
             ),
           ),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               decoration: BoxDecoration(
                 color: MkColors.panelLight,
                 borderRadius: BorderRadius.circular(10),
@@ -361,7 +361,7 @@ class _RecoveryCodesRow extends StatelessWidget {
                           ? 'Not set'
                           : '${codes.length} codes (stored securely)',
                       style: TextStyle(
-                        fontSize: 14.5,
+                        fontSize: 13,
                         color: codes.isEmpty
                             ? MkColors.textMuted
                             : MkColors.textPrimary,
@@ -388,7 +388,7 @@ class _RecoveryCodesRow extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Recovery Codes'),
         content: SizedBox(
-          width: 380,
+          width: 360,
           child: ListView.builder(
             shrinkWrap: true,
             itemCount: codes.length,
@@ -507,7 +507,7 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
     return AlertDialog(
       title: Text('${_type.label} — ${entry.label ?? 'New item'}'),
       content: SizedBox(
-        width: 520,
+        width: 490,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -518,7 +518,7 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
                 decoration: const InputDecoration(labelText: 'Title'),
                 autofocus: true,
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               DropdownButtonFormField<KdbxGroup>(
                 initialValue: _group,
                 decoration: const InputDecoration(labelText: 'Category'),
@@ -531,15 +531,15 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
                 ],
                 onChanged: (group) => setState(() => _group = group),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 5),
               for (final field in _controllers.keys)
                 Padding(
-                  padding: const EdgeInsets.only(top: 10),
+                  padding: const EdgeInsets.only(top: 9),
                   child: _fieldEditor(field, _controllers[field]!),
                 ),
               if (_type == MkItemType.login)
                 Padding(
-                  padding: const EdgeInsets.only(top: 10),
+                  padding: const EdgeInsets.only(top: 9),
                   child: _fieldEditor(
                     MkField(
                       MkKeys.otp,
@@ -550,11 +550,11 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
                     _otpController,
                   ),
                 ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 7),
               const Text(
                 'Tip: the full editor (detail panel menu) can also edit '
                 'attachments, icons and every other field.',
-                style: TextStyle(color: MkColors.textMuted, fontSize: 12),
+                style: TextStyle(color: MkColors.textMuted, fontSize: 11),
               ),
             ],
           ),

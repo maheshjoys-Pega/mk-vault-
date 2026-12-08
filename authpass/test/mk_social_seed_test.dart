@@ -33,7 +33,12 @@ void main() {
       containsAll(<String>['Facebook', 'Instagram', 'X', 'Gmail']),
     );
 
-    // IDs confirmed from Mahesh's documents are prefilled.
+    // IDs confirmed for Mahesh are prefilled: Instagram and Gmail from
+    // his documents, Facebook from his connected Facebook account.
+    expect(
+      mkGet(byLabel['Facebook']!, KdbxKeyCommon.USER_NAME),
+      'maheshjoyss',
+    );
     expect(
       mkGet(byLabel['Instagram']!, KdbxKeyCommon.USER_NAME),
       'maheshhhh_karanam',
@@ -42,8 +47,7 @@ void main() {
       mkGet(byLabel['Gmail']!, KdbxKeyCommon.USER_NAME),
       'maheshjoys@gmail.com',
     );
-    // No Facebook or X login ID exists in his documents: left blank.
-    expect(mkGet(byLabel['Facebook']!, KdbxKeyCommon.USER_NAME), isEmpty);
+    // No X login ID exists anywhere: left blank.
     expect(mkGet(byLabel['X']!, KdbxKeyCommon.USER_NAME), isEmpty);
 
     // URLs and brand icons are set, and no password is ever seeded.

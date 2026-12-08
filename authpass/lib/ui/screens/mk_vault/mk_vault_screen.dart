@@ -9,6 +9,7 @@ import 'package:authpass/ui/screens/mk_vault/mk_unlock_screen.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_vault_detail.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_vault_widgets.dart';
 import 'package:authpass/ui/screens/preferences.dart';
+import 'package:authpass/utils/mk_id_seed.dart';
 import 'package:authpass/utils/mk_social_seed.dart';
 import 'package:authpass/utils/mk_vault_services.dart';
 import 'package:flutter/material.dart';
@@ -40,6 +41,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
   StreamSubscription<KdbxFile>? _saveSubscription;
   final Set<KdbxFile> _backedUpOnOpen = {};
   final Set<KdbxFile> _socialSeeded = {};
+  final Set<KdbxFile> _idSeeded = {};
 
   _MkView _view = _MkView.all;
   KdbxGroup? _group;
@@ -105,15 +107,13 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
   List<KdbxEntry> get _visibleEntries {
     var entries = switch (_view) {
       _MkView.trash => _allEntries.where(mkIsTrashed).toList(),
-      _MkView.favorites =>
-        _liveEntries.where(mkIsFavorite).toList(),
+      _MkView.favorites => _liveEntries.where(mkIsFavorite).toList(),
       _MkView.recent => _recentEntries(),
       _MkView.group =>
         (_group?.getAllEntries() ?? const <KdbxEntry>[])
             .where((e) => !mkIsTrashed(e))
             .toList(),
-      _MkView.type =>
-        _liveEntries.where((e) => mkTypeOf(e) == _type).toList(),
+      _MkView.type => _liveEntries.where((e) => mkTypeOf(e) == _type).toList(),
       _ => _liveEntries,
     };
     if (_categoryFilter != null && _view != _MkView.group) {
@@ -212,6 +212,23 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
       }
     } catch (e, stackTrace) {
       _logger.warning('Seeding the Social category failed.', e, stackTrace);
+    }
+  }
+
+  /// Seeds the ready made government ID entries (driving licence, health
+  /// card, Aadhaar, PAN, passport — document type set, number field left
+  /// empty for Mahesh to fill in) into a freshly opened vault file, and
+  /// saves the file when anything was added.
+  Future<void> _seedIds(KdbxFile file) async {
+    try {
+      if (mkEnsureIdDefaults(file)) {
+        await _bloc.saveFile(file);
+        if (mounted) {
+          setState(() {});
+        }
+      }
+    } catch (e, stackTrace) {
+      _logger.warning('Seeding the ID entries failed.', e, stackTrace);
     }
   }
 
@@ -341,6 +358,9 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               if (_socialSeeded.add(file)) {
                 unawaited(_seedSocial(file));
               }
+              if (_idSeeded.add(file)) {
+                unawaited(_seedIds(file));
+              }
             }
             return Focus(
               onKeyEvent: (node, event) {
@@ -367,7 +387,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                         else if (_view == _MkView.backup)
                           Expanded(child: _backupView())
                         else ...[
-                          SizedBox(width: 470, child: _listPane()),
+                          SizedBox(width: 438, child: _listPane()),
                           const VerticalDivider(width: 1),
                           Expanded(
                             child: _selected == null
@@ -404,35 +424,19 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
 
   // --------------------------------------------------------------- top bar
 
-  /// The app top bar: brand on the left, the Actions menu on the right.
-  /// Settings, Security Center, Backup & Restore and About live in that
-  /// menu (Mahesh, Dec 8, 2026) so the sidebar carries only item
-  /// navigation.
+  /// The app top bar: just the Actions menu on the right. The brand
+  /// lives exactly once, in the sidebar header below (Mahesh, Dec 8,
+  /// 2026 — the name showed three times across the top before: window
+  /// title, this bar and the sidebar). Settings, Security Center,
+  /// Backup & Restore, Export to Excel and About live in the Actions
+  /// menu so the sidebar carries only item navigation.
   Widget _topBar() {
     return Container(
-      height: 56,
+      height: 48,
       color: MkColors.panel,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Row(
         children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              gradient: MkColors.goldGradient,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: const Icon(
-              Icons.lock,
-              color: Color(0xFF1A1408),
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 11),
-          const Text(
-            'MK Vault',
-            style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
-          ),
           const Spacer(),
           PopupMenuButton<String>(
             color: MkColors.panelLight,
@@ -443,8 +447,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 value: 'settings',
                 child: Row(
                   children: [
-                    Icon(Icons.tune, size: 19),
-                    SizedBox(width: 12),
+                    Icon(Icons.tune, size: 18),
+                    SizedBox(width: 11),
                     Text('Settings'),
                   ],
                 ),
@@ -453,8 +457,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 value: 'security',
                 child: Row(
                   children: [
-                    Icon(Icons.shield_outlined, size: 19),
-                    SizedBox(width: 12),
+                    Icon(Icons.shield_outlined, size: 18),
+                    SizedBox(width: 11),
                     Text('Security Center'),
                   ],
                 ),
@@ -463,9 +467,19 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 value: 'backup',
                 child: Row(
                   children: [
-                    Icon(Icons.cloud_upload_outlined, size: 19),
-                    SizedBox(width: 12),
+                    Icon(Icons.cloud_upload_outlined, size: 18),
+                    SizedBox(width: 11),
                     Text('Backup & Restore'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'export',
+                child: Row(
+                  children: [
+                    Icon(Icons.table_view_outlined, size: 18),
+                    SizedBox(width: 11),
+                    Text('Export to Excel'),
                   ],
                 ),
               ),
@@ -474,15 +488,15 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 value: 'about',
                 child: Row(
                   children: [
-                    Icon(Icons.info_outline, size: 19),
-                    SizedBox(width: 12),
+                    Icon(Icons.info_outline, size: 18),
+                    SizedBox(width: 11),
                     Text('About / Check for updates'),
                   ],
                 ),
               ),
             ],
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
                 color: MkColors.panelLight,
                 borderRadius: BorderRadius.circular(10),
@@ -491,13 +505,13 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               child: const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.more_horiz, size: 19, color: MkColors.gold),
-                  SizedBox(width: 8),
+                  Icon(Icons.more_horiz, size: 18, color: MkColors.gold),
+                  SizedBox(width: 7),
                   Text(
                     'Actions',
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
-                  Icon(Icons.arrow_drop_down, size: 19),
+                  Icon(Icons.arrow_drop_down, size: 18),
                 ],
               ),
             ),
@@ -515,6 +529,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
         _select(_MkView.security);
       case 'backup':
         _select(_MkView.backup);
+      case 'export':
+        _exportExcel();
       case 'about':
         AuthPassAboutDialog.openDialog(context);
     }
@@ -531,36 +547,36 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     final ids = live.where((e) => mkTypeOf(e) == MkItemType.idDoc).length;
 
     return Container(
-      width: 292,
+      width: 262,
       color: MkColors.panel,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 11),
             child: Row(
               children: [
                 Container(
-                  width: 46,
-                  height: 46,
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
                     gradient: MkColors.goldGradient,
-                    borderRadius: BorderRadius.circular(13),
+                    borderRadius: BorderRadius.circular(11),
                   ),
                   child: const Icon(
                     Icons.lock,
                     color: Color(0xFF1A1408),
-                    size: 24,
+                    size: 21,
                   ),
                 ),
-                const SizedBox(width: 13),
+                const SizedBox(width: 11),
                 const Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'MK Vault',
                       style: TextStyle(
-                        fontSize: 21,
+                        fontSize: 19,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -570,7 +586,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                           'OFFLINE',
                           style: TextStyle(
                             color: MkColors.textMuted,
-                            fontSize: 10.5,
+                            fontSize: 9.5,
                             letterSpacing: 2.5,
                           ),
                         ),
@@ -589,7 +605,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               children: [
                 _sideItem(
                   icon: Icons.grid_view,
@@ -613,12 +629,12 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   onTap: () => _select(_MkView.recent),
                 ),
                 const Padding(
-                  padding: EdgeInsets.fromLTRB(10, 16, 10, 6),
+                  padding: EdgeInsets.fromLTRB(10, 13, 10, 5),
                   child: Text(
                     'Categories',
                     style: TextStyle(
                       color: MkColors.textMuted,
-                      fontSize: 12.5,
+                      fontSize: 11.5,
                     ),
                   ),
                 ),
@@ -634,7 +650,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   onTap: _addCategory,
                   borderRadius: BorderRadius.circular(10),
                   child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     child: Row(
                       children: [
                         Icon(Icons.add, size: 19, color: MkColors.gold),
@@ -647,7 +663,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     ),
                   ),
                 ),
-                const Divider(height: 24),
+                const Divider(height: 18),
                 _sideItem(
                   icon: Icons.note_outlined,
                   label: 'Secure Notes',
@@ -666,16 +682,14 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   icon: Icons.code,
                   label: 'API / SSH Keys',
                   count: keys,
-                  selected:
-                      _view == _MkView.type && _type == MkItemType.apiKey,
+                  selected: _view == _MkView.type && _type == MkItemType.apiKey,
                   onTap: () => _select(_MkView.type, type: MkItemType.apiKey),
                 ),
                 _sideItem(
                   icon: Icons.badge_outlined,
                   label: 'IDs & Govt Records',
                   count: ids,
-                  selected:
-                      _view == _MkView.type && _type == MkItemType.idDoc,
+                  selected: _view == _MkView.type && _type == MkItemType.idDoc,
                   onTap: () => _select(_MkView.type, type: MkItemType.idDoc),
                 ),
                 _sideItem(
@@ -711,7 +725,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     required VoidCallback onTap,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
         color: selected ? MkColors.selected : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
@@ -719,7 +733,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           onTap: onTap,
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
               border: selected
@@ -730,15 +744,15 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               children: [
                 Icon(
                   icon,
-                  size: 20,
+                  size: 18,
                   color: selected ? MkColors.goldLight : MkColors.textMuted,
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     label,
                     style: TextStyle(
-                      fontSize: 14.5,
+                      fontSize: 13,
                       color: selected
                           ? MkColors.textPrimary
                           : MkColors.textMuted,
@@ -750,7 +764,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     '$count',
                     style: const TextStyle(
                       color: MkColors.textMuted,
-                      fontSize: 13,
+                      fontSize: 11.5,
                     ),
                   ),
               ],
@@ -774,7 +788,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 20, 22, 6),
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 5),
             child: Row(
               children: [
                 Expanded(
@@ -788,9 +802,9 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
                   decoration: BoxDecoration(
                     color: MkColors.panelLight,
                     borderRadius: BorderRadius.circular(12),
@@ -815,7 +829,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                         setState(() => _categoryFilter = value),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: MkColors.goldGradient,
@@ -827,12 +841,12 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                       shadowColor: Colors.transparent,
                       foregroundColor: const Color(0xFF1A1408),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 14,
+                        horizontal: 15,
+                        vertical: 11,
                       ),
                     ),
                     onPressed: _addItem,
-                    icon: const Icon(Icons.add, size: 20),
+                    icon: const Icon(Icons.add, size: 19),
                     label: const Text(
                       'Add Item',
                       style: TextStyle(fontWeight: FontWeight.w700),
@@ -843,13 +857,13 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 10, 16, 4),
+            padding: const EdgeInsets.fromLTRB(20, 8, 14, 3),
             child: Row(
               children: [
                 Text(
                   '$_viewTitle (${entries.length})',
                   style: const TextStyle(
-                    fontSize: 19,
+                    fontSize: 17,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -858,7 +872,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   'Sort: ${_sortByName ? 'Name' : 'Updated'}',
                   style: const TextStyle(
                     color: MkColors.textMuted,
-                    fontSize: 13,
+                    fontSize: 11.5,
                   ),
                 ),
                 PopupMenuButton<bool>(
@@ -888,12 +902,12 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   )
                 : _grid
                 ? GridView.builder(
-                    padding: const EdgeInsets.all(18),
+                    padding: const EdgeInsets.all(15),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 2,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
                           childAspectRatio: 1.55,
                         ),
                     itemCount: entries.length,
@@ -901,7 +915,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                         _itemCard(entries[index], compact: true),
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(18, 6, 18, 18),
+                    padding: const EdgeInsets.fromLTRB(15, 5, 15, 15),
                     itemCount: entries.length,
                     itemBuilder: (context, index) => _itemCard(entries[index]),
                   ),
@@ -915,27 +929,25 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     final selected = _selected == entry;
     final updated = entry.times.lastModificationTime.get();
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: selected ? MkColors.selected : MkColors.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         child: InkWell(
           onTap: () => setState(() => _selected = entry),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           child: Container(
-            padding: EdgeInsets.all(compact ? 12 : 14),
+            padding: EdgeInsets.all(compact ? 10 : 12),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: selected
-                    ? MkColors.selectedBorder
-                    : MkColors.cardBorder,
+                color: selected ? MkColors.selectedBorder : MkColors.cardBorder,
               ),
             ),
             child: Row(
               children: [
-                MkBrandTile(entry: entry, size: compact ? 40 : 50),
-                const SizedBox(width: 13),
+                MkBrandTile(entry: entry, size: compact ? 36 : 44),
+                const SizedBox(width: 11),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -944,7 +956,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                       Text(
                         entry.label ?? 'Untitled',
                         style: const TextStyle(
-                          fontSize: 15.5,
+                          fontSize: 14,
                           fontWeight: FontWeight.w700,
                         ),
                         maxLines: 1,
@@ -958,7 +970,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                                   '${updated != null ? '  •  ${DateFormat('dd MMM yyyy').format(updated)}' : ''}',
                         style: const TextStyle(
                           color: MkColors.textMuted,
-                          fontSize: 12.5,
+                          fontSize: 11.5,
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -972,7 +984,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     color: mkIsFavorite(entry)
                         ? MkColors.gold
                         : MkColors.textMuted,
-                    size: 21,
+                    size: 20,
                   ),
                   onPressed: () async {
                     mkSetFavorite(entry, !mkIsFavorite(entry));
@@ -996,22 +1008,22 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 76,
-              height: 76,
+              width: 64,
+              height: 64,
               decoration: BoxDecoration(
                 gradient: MkColors.goldGradient,
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(17),
               ),
               child: const Icon(
                 Icons.lock,
                 color: Color(0xFF1A1408),
-                size: 38,
+                size: 32,
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
             const Text(
               'Select an item to see its details.',
-              style: TextStyle(color: MkColors.textMuted, fontSize: 15),
+              style: TextStyle(color: MkColors.textMuted, fontSize: 13.5),
             ),
           ],
         ),
@@ -1039,11 +1051,11 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     return Container(
       color: MkColors.background,
       child: ListView(
-        padding: const EdgeInsets.all(26),
+        padding: const EdgeInsets.all(22),
         children: [
           const Text(
             'Security Center',
-            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 6),
           const Text(
@@ -1051,7 +1063,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             'All checks run on this device only.',
             style: TextStyle(color: MkColors.textMuted),
           ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 18),
           Row(
             children: [
               _statCard('Saved', '${entries.length}', Icons.bookmark_outline),
@@ -1075,10 +1087,10 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 22),
           const Text(
             'Expiry watch',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 10),
           if (expiring.isEmpty)
@@ -1090,7 +1102,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             for (final item in expiring)
               Card(
                 child: ListTile(
-                  leading: MkBrandTile(entry: item.entry, size: 40),
+                  leading: MkBrandTile(entry: item.entry, size: 36),
                   title: Text(item.entry.label ?? 'Untitled'),
                   subtitle: Text(
                     '${item.fieldLabel} — '
@@ -1128,22 +1140,22 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
   }) {
     return Expanded(
       child: Card(
-        margin: const EdgeInsets.only(right: 14),
+        margin: const EdgeInsets.only(right: 12),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+          padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 14),
           child: Column(
             children: [
-              Icon(icon, color: color, size: 26),
-              const SizedBox(height: 10),
+              Icon(icon, color: color, size: 23),
+              const SizedBox(height: 8),
               Text(
                 value,
                 style: TextStyle(
-                  fontSize: 26,
+                  fontSize: 23.5,
                   fontWeight: FontWeight.w700,
                   color: color,
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 3),
               Text(
                 label,
                 style: const TextStyle(color: MkColors.textMuted),
@@ -1161,11 +1173,11 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     return Container(
       color: MkColors.background,
       child: ListView(
-        padding: const EdgeInsets.all(26),
+        padding: const EdgeInsets.all(22),
         children: [
           const Text(
             'Backup & Restore',
-            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 6),
           const Text(
@@ -1173,7 +1185,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             'file is kept next to it. The last 10 copies are kept.',
             style: TextStyle(color: MkColors.textMuted),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           for (final file in _files) _backupSection(file),
           const SizedBox(height: 12),
           Card(
@@ -1209,7 +1221,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     final dir = MkVaultServices.backupDir(local);
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(15),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1240,7 +1252,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               'Backups: ${dir.path}',
               style: const TextStyle(
                 color: MkColors.textMuted,
-                fontSize: 12.5,
+                fontSize: 11.5,
               ),
             ),
             const SizedBox(height: 10),
@@ -1266,8 +1278,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                           '${(backup.statSync().size / 1024).toStringAsFixed(0)} KB',
                         ),
                         trailing: TextButton(
-                          onPressed: () =>
-                              _restoreBackup(local, backup),
+                          onPressed: () => _restoreBackup(local, backup),
                           child: const Text('Restore'),
                         ),
                       ),
@@ -1364,23 +1375,23 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
   Widget _statusBar() {
     final dirty = _files.any((f) => f.isDirty);
     return Container(
-      height: 40,
+      height: 36,
       color: MkColors.panel,
-      padding: const EdgeInsets.symmetric(horizontal: 18),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [
           const Icon(Icons.lock_outline, size: 15, color: MkColors.textMuted),
           const SizedBox(width: 7),
           const Text(
             'Vault encrypted (AES-256)',
-            style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
+            style: TextStyle(color: MkColors.textMuted, fontSize: 11.5),
           ),
           _statusDivider(),
           const Icon(Icons.wifi_off, size: 15, color: MkColors.textMuted),
           const SizedBox(width: 7),
           const Text(
             'Offline',
-            style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
+            style: TextStyle(color: MkColors.textMuted, fontSize: 11.5),
           ),
           _statusDivider(),
           const Icon(
@@ -1391,7 +1402,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           const SizedBox(width: 7),
           const Text(
             'Auto-lock in 5 min',
-            style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
+            style: TextStyle(color: MkColors.textMuted, fontSize: 11.5),
           ),
           const Spacer(),
           if (dirty)
@@ -1399,7 +1410,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               padding: EdgeInsets.only(right: 10),
               child: Text(
                 'Unsaved changes',
-                style: TextStyle(color: MkColors.gold, fontSize: 12.5),
+                style: TextStyle(color: MkColors.gold, fontSize: 11.5),
               ),
             ),
           TextButton.icon(
@@ -1419,8 +1430,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
 
   Widget _statusDivider() => Container(
     width: 1,
-    height: 18,
-    margin: const EdgeInsets.symmetric(horizontal: 16),
+    height: 16,
+    margin: const EdgeInsets.symmetric(horizontal: 13),
     color: MkColors.cardBorder,
   );
 }
@@ -1460,25 +1471,25 @@ class _AddItemDialogState extends State<_AddItemDialog> {
     return AlertDialog(
       title: const Text('Add Item'),
       content: SizedBox(
-        width: 460,
+        width: 430,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 7,
+              runSpacing: 7,
               children: [
                 for (final type in MkItemType.values)
                   ChoiceChip(
                     label: Text(type.label),
-                    avatar: Icon(type.icon, size: 17),
+                    avatar: Icon(type.icon, size: 16),
                     selected: _type == type,
                     onSelected: (_) => setState(() => _type = type),
                   ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 13),
             TextField(
               controller: _title,
               autofocus: true,
@@ -1486,7 +1497,7 @@ class _AddItemDialogState extends State<_AddItemDialog> {
                 labelText: 'Title (for example "Gmail — Personal")',
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             DropdownButtonFormField<KdbxGroup?>(
               initialValue: _group,
               decoration: const InputDecoration(labelText: 'Category'),
