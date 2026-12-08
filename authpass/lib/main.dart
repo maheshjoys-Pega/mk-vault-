@@ -29,6 +29,7 @@ import 'package:authpass/utils/extension_methods.dart';
 import 'package:authpass/utils/file_picker_writable_noop.dart';
 import 'package:authpass/utils/format_utils.dart';
 import 'package:authpass/utils/logging_utils.dart';
+import 'package:authpass/utils/mk_vault_update.dart';
 import 'package:authpass/utils/path_utils.dart';
 import 'package:authpass/utils/platform.dart';
 import 'package:authpass/utils/secure_window.dart';
@@ -279,6 +280,9 @@ class _AuthPassAppState extends State<AuthPassApp> with StreamSubscriberMixin {
       } else {
         _logger.info('Disabled winsparkle.');
       }
+      // MK Vault checks its own GitHub releases for updates instead of
+      // the upstream AuthPass appcast.
+      MkVaultUpdateService.scheduleStartupCheck(widget.navigatorKey);
     }
   }
 

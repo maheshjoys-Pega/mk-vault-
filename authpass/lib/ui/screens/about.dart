@@ -5,6 +5,8 @@ import 'package:authpass/l10n-generated/app_localizations.dart';
 import 'package:authpass/utils/constants.dart';
 import 'package:authpass/utils/dialog_utils.dart';
 import 'package:authpass/utils/logging_utils.dart';
+import 'package:authpass/utils/mk_vault_update.dart';
+import 'package:authpass/utils/platform.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -79,6 +81,16 @@ class AuthPassAboutDialog extends StatelessWidget {
               caption: loc.aboutLinkGitHub,
               url: 'https://github.com/authpass/authpass/',
             ),
+            if (AuthPassPlatform.isWindows) ...[
+              const SizedBox(height: 16),
+              TextButton.icon(
+                onPressed: () {
+                  MkVaultUpdateService.checkManually(context);
+                },
+                icon: const Icon(Icons.update),
+                label: const Text('Check for updates'), // NON-NLS
+              ),
+            ],
             const SizedBox(height: 32),
             FutureBuilder(
               future: http.read(Uri.parse(_contributorsUrl)),

@@ -10,9 +10,8 @@ import 'package:authpass/ui/screens/preferences.dart';
 import 'package:authpass/ui/screens/select_file_screen.dart';
 import 'package:authpass/utils/dialog_utils.dart';
 import 'package:authpass/utils/logging_utils.dart';
+import 'package:authpass/utils/mk_vault_update.dart';
 import 'package:authpass/utils/platform.dart';
-import 'package:authpass/utils/winsparkle_init_noop.dart'
-    if (dart.library.io) 'package:authpass/utils/winsparkle_init.dart';
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:logging/logging.dart';
@@ -104,19 +103,16 @@ class AppBarMenu {
       ],
       if (secondaryBuilder != null) ...secondaryBuilder(context),
       const PopupMenuDivider(),
-      ...?!AuthPassPlatform.isWindowsWinAutoUpdate
-          ? null
-          : [
-              PopupMenuItem(
-                value: () {
-                  winSparkleCheckUpdate();
-                },
-                child: ListTile(
-                  leading: const Icon(Icons.update),
-                  title: Text(loc.menuItemCheckForUpdates),
-                ),
-              ),
-            ],
+      if (AuthPassPlatform.isWindows)
+        PopupMenuItem(
+          value: () {
+            MkVaultUpdateService.checkManually(context);
+          },
+          child: ListTile(
+            leading: const Icon(Icons.update),
+            title: Text(loc.menuItemCheckForUpdates),
+          ),
+        ),
       if (DialogUtils.sendLogsSupported()) ...[
         PopupMenuItem(
           value: () {

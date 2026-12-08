@@ -5,6 +5,10 @@ class AppConstants {
   static const authPass = 'MK Vault'; // NON-NLS
   static const authPassCloud = 'AuthPass Cloud'; // NON-NLS
 
+  /// MK Vault's own release version. The self-update check compares this
+  /// against the latest release of the MK Vault GitHub repository.
+  static const mkVaultVersion = '1.0.0'; // NON-NLS
+
   static const routeOpenFile = '/openFile'; // NON-NLS
   static const routeOpenFileParamFile = 'file'; // NON-NLS
   /// AuthPass Cloud based share code
