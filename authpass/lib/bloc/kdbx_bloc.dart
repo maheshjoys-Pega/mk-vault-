@@ -365,10 +365,17 @@ class KdbxBloc {
       _openedFiles.value.values.map((value) => value.kdbxFile).toList();
   ValueStream<OpenedKdbxFiles> get openedFilesChanged => _openedFiles.stream;
 
+  /// MK Vault: fires after a file was successfully written by [saveFile].
+  /// Used by the rolling backup, which keeps the last ten saved versions
+  /// of every locally stored vault file.
+  final _fileSaved = StreamController<KdbxFile>.broadcast();
+  Stream<KdbxFile> get fileSaved => _fileSaved.stream;
+
   Future<int>? _quickUnlockCheckRunning;
 
   void dispose() {
     _openedFiles.close();
+    _fileSaved.close();
     _duplicateUuidsPendingChanged.close();
     //    super.dispose();
   }
@@ -1422,14 +1429,18 @@ class KdbxBloc {
     KdbxFile file, {
     FileSource? toFileSource,
     Credentials? updateCredentials,
-  }) => _markedSave(
-    file,
-    () => _saveFile(
+  }) async {
+    final ret = await _markedSave(
       file,
-      toFileSource: toFileSource,
-      updateCredentials: updateCredentials,
-    ),
-  );
+      () => _saveFile(
+        file,
+        toFileSource: toFileSource,
+        updateCredentials: updateCredentials,
+      ),
+    );
+    _fileSaved.add(file);
+    return ret;
+  }
 
   Future<FileContent> _saveFile(
     KdbxFile file, {

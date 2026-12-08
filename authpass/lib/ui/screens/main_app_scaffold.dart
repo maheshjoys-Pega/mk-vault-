@@ -6,12 +6,14 @@ import 'package:authpass/l10n-generated/app_localizations.dart';
 import 'package:authpass/main.dart';
 import 'package:authpass/theme.dart';
 import 'package:authpass/ui/screens/entry_details.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_vault_screen.dart';
 import 'package:authpass/ui/screens/password_list.dart';
 import 'package:authpass/ui/widgets/duplicate_uuid_repair.dart';
 import 'package:authpass/ui/widgets/keyboard_handler.dart';
 import 'package:authpass/ui/widgets/primary_button.dart';
 import 'package:authpass/ui/widgets/utils/back_button_navigator_delegate.dart';
 import 'package:authpass/utils/constants.dart';
+import 'package:authpass/utils/platform.dart';
 import 'package:flutter/material.dart';
 import 'package:kdbx/kdbx.dart';
 import 'package:logging/logging.dart';
@@ -34,7 +36,11 @@ class MainAppScaffold extends StatelessWidget {
     _logger.finer('size.width: ${mediaQuery.size.width}');
     final Widget scaffold;
     if (mediaQuery.size.width >= Breakpoints.TABLET_WIDTH) {
-      scaffold = MainAppTabletScaffold();
+      // MK Vault: on Windows the wide layout is the new three pane MK Vault
+      // home screen; every other platform keeps the classic tablet layout.
+      scaffold = AuthPassPlatform.isWindows
+          ? const MkVaultScreen()
+          : MainAppTabletScaffold();
     } else {
       scaffold = BackButtonNavigatorDelegate(
         observers: [

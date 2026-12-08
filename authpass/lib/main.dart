@@ -19,6 +19,7 @@ import 'package:authpass/l10n-generated/app_localizations.dart';
 import 'package:authpass/theme.dart';
 import 'package:authpass/ui/common_fields.dart';
 import 'package:authpass/ui/screens/onboarding/onboarding.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_unlock_screen.dart';
 import 'package:authpass/ui/screens/select_file_screen.dart';
 import 'package:authpass/ui/widgets/platform_menu_bar.dart';
 import 'package:authpass/utils/cache_manager.dart';
@@ -516,8 +517,12 @@ class _AuthPassAppState extends State<AuthPassApp> with StreamSubscriberMixin {
             ];
           }
           return [
-            (widget.isFirstRun && widget.env.featureOnboarding
+            (widget.isFirstRun &&
+                        widget.env.featureOnboarding &&
+                        !AuthPassPlatform.isWindows
                     ? OnboardingScreen.route()
+                    : AuthPassPlatform.isWindows
+                    ? MkUnlockScreen.route()
                     : SelectFileScreen.route())
                 as Route<dynamic>,
           ];
@@ -526,7 +531,9 @@ class _AuthPassAppState extends State<AuthPassApp> with StreamSubscriberMixin {
         // because of https://github.com/flutter/flutter/blob/f64f6e2b6bf5802f23d6a0e3896541b213be490a/packages/flutter/lib/src/widgets/app.dart#L226-L243
         // (defining a navigatorKey requires defining a `routes`)
         routes: {
-          AppConstants.routeOpen: (context) => const SelectFileScreen(),
+          AppConstants.routeOpen: (context) => AuthPassPlatform.isWindows
+              ? const MkUnlockScreen()
+              : const SelectFileScreen(),
         },
         //        home: const SelectFileScreen(),
       ),

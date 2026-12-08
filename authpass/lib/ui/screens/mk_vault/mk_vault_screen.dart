@@ -1,0 +1,1410 @@
+import 'dart:async';
+import 'dart:io' as io;
+
+import 'package:authpass/bloc/kdbx_bloc.dart';
+import 'package:authpass/ui/screens/about.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_unlock_screen.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_fields.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_theme.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_vault_detail.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_vault_widgets.dart';
+import 'package:authpass/ui/screens/preferences.dart';
+import 'package:authpass/utils/mk_vault_services.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:kdbx/kdbx.dart';
+import 'package:path/path.dart' as path;
+import 'package:provider/provider.dart';
+
+enum _MkView { all, favorites, recent, group, type, trash, security, backup }
+
+/// MK Vault's home screen (Windows desktop): the three pane layout of the
+/// approved design — category sidebar, item cards, detail panel — over a
+/// status bar. All data comes straight from the opened KDBX files; nothing
+/// here touches the vault format or the crypto code.
+class MkVaultScreen extends StatefulWidget {
+  const MkVaultScreen({super.key});
+
+  @override
+  State<MkVaultScreen> createState() => _MkVaultScreenState();
+}
+
+class _MkVaultScreenState extends State<MkVaultScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  StreamSubscription<KdbxFile>? _saveSubscription;
+  final Set<KdbxFile> _backedUpOnOpen = {};
+
+  _MkView _view = _MkView.all;
+  KdbxGroup? _group;
+  MkItemType? _type;
+  KdbxEntry? _selected;
+  String? _categoryFilter;
+  bool _sortByName = true;
+  bool _grid = false;
+
+  KdbxBloc get _bloc => context.read<KdbxBloc>();
+
+  @override
+  void initState() {
+    super.initState();
+    _saveSubscription = _bloc.fileSaved.listen((file) async {
+      final source = _bloc.fileForKdbxFile(file).fileSource;
+      final local = MkVaultServices.localFileFor(source);
+      if (local != null) {
+        await MkVaultServices.createBackup(local);
+      }
+      if (mounted) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _saveSubscription?.cancel();
+    _searchController.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  // ------------------------------------------------------------------ data
+
+  List<KdbxFile> get _files => _bloc.openedFilesKdbx;
+
+  List<KdbxEntry> get _allEntries => [
+    for (final file in _files) ...file.body.rootGroup.getAllEntries(),
+  ];
+
+  List<KdbxEntry> get _liveEntries =>
+      _allEntries.where((e) => !mkIsTrashed(e)).toList();
+
+  /// Top level groups across all files (the sidebar categories), in the
+  /// order they appear, recycle bins excluded.
+  List<KdbxGroup> get _categories {
+    final result = <KdbxGroup>[];
+    for (final file in _files) {
+      for (final group in file.body.rootGroup.groups) {
+        if (group != file.recycleBin) {
+          result.add(group);
+        }
+      }
+    }
+    return result;
+  }
+
+  int _countIn(KdbxGroup group) =>
+      group.getAllEntries().where((e) => !mkIsTrashed(e)).length;
+
+  List<KdbxEntry> get _visibleEntries {
+    var entries = switch (_view) {
+      _MkView.trash => _allEntries.where(mkIsTrashed).toList(),
+      _MkView.favorites =>
+        _liveEntries.where(mkIsFavorite).toList(),
+      _MkView.recent => _recentEntries(),
+      _MkView.group =>
+        (_group?.getAllEntries() ?? const <KdbxEntry>[])
+            .where((e) => !mkIsTrashed(e))
+            .toList(),
+      _MkView.type =>
+        _liveEntries.where((e) => mkTypeOf(e) == _type).toList(),
+      _ => _liveEntries,
+    };
+    if (_categoryFilter != null && _view != _MkView.group) {
+      entries = entries
+          .where((e) => mkCategoryOf(e) == _categoryFilter)
+          .toList();
+    }
+    final query = _searchController.text.trim().toLowerCase();
+    if (query.isNotEmpty) {
+      entries = entries.where((e) {
+        final haystack = [
+          e.label ?? '',
+          mkGet(e, KdbxKeyCommon.USER_NAME),
+          mkGet(e, KdbxKeyCommon.URL),
+          mkCategoryOf(e),
+        ].join(' ').toLowerCase();
+        return haystack.contains(query);
+      }).toList();
+    }
+    if (_view != _MkView.recent) {
+      if (_sortByName) {
+        entries.sort(
+          (a, b) => (a.label ?? '').toLowerCase().compareTo(
+            (b.label ?? '').toLowerCase(),
+          ),
+        );
+      } else {
+        entries.sort((a, b) {
+          final at = a.times.lastModificationTime.get();
+          final bt = b.times.lastModificationTime.get();
+          return (bt ?? DateTime(0)).compareTo(at ?? DateTime(0));
+        });
+      }
+    }
+    return entries;
+  }
+
+  List<KdbxEntry> _recentEntries() {
+    final entries = _liveEntries.toList();
+    entries.sort((a, b) {
+      final at = a.times.lastModificationTime.get();
+      final bt = b.times.lastModificationTime.get();
+      return (bt ?? DateTime(0)).compareTo(at ?? DateTime(0));
+    });
+    return entries.take(10).toList();
+  }
+
+  String get _viewTitle => switch (_view) {
+    _MkView.all => 'All Items',
+    _MkView.favorites => 'Favorites',
+    _MkView.recent => 'Recent',
+    _MkView.group => _group?.name.get() ?? 'Category',
+    _MkView.type => _type?.label ?? 'Items',
+    _MkView.trash => 'Trash',
+    _MkView.security => 'Security Center',
+    _MkView.backup => 'Backup & Restore',
+  };
+
+  // --------------------------------------------------------------- actions
+
+  void _select(_MkView view, {KdbxGroup? group, MkItemType? type}) {
+    setState(() {
+      _view = view;
+      _group = group;
+      _type = type;
+      _selected = null;
+    });
+  }
+
+  Future<void> _saveAll() async {
+    var saved = 0;
+    for (final file in _files) {
+      if (file.isDirty) {
+        await _bloc.saveFile(file);
+        saved++;
+      }
+    }
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          saved == 0
+              ? 'Nothing to save — the vault is already saved.'
+              : 'Vault saved. A backup copy was kept.',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+    setState(() {});
+  }
+
+  Future<void> _lock() async {
+    await _bloc.closeAllFiles(clearQuickUnlock: false);
+    if (!mounted) {
+      return;
+    }
+    await Navigator.of(
+      context,
+      rootNavigator: true,
+    ).pushAndRemoveUntil(MkUnlockScreen.route(), (_) => false);
+  }
+
+  Future<void> _addCategory() async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('New Category'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Category name'),
+          onSubmitted: (value) => Navigator.of(context).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Add Category'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.trim().isEmpty || _files.isEmpty) {
+      return;
+    }
+    final file = _files.first;
+    file.createGroup(parent: file.body.rootGroup, name: name.trim());
+    setState(() {});
+    await _saveAll();
+  }
+
+  Future<void> _addItem() async {
+    if (_files.isEmpty) {
+      return;
+    }
+    final choice = await showDialog<_AddChoice>(
+      context: context,
+      builder: (context) => const _AddItemDialog(),
+    );
+    if (choice == null || !mounted) {
+      return;
+    }
+    final file = _files.first;
+    final group = choice.group ?? file.body.rootGroup;
+    final entry = _bloc.createEntry(file: file, group: group);
+    mkSetType(entry, choice.type);
+    entry.label = choice.title;
+    setState(() {
+      _selected = entry;
+      if (group != file.body.rootGroup) {
+        _view = _MkView.group;
+        _group = group;
+      }
+    });
+    final changed = await MkEntryEditDialog.show(context, entry: entry);
+    if (changed == true) {
+      await _saveAll();
+    } else {
+      _bloc.discardUntouchedNewEntry(entry);
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  // ----------------------------------------------------------------- build
+
+  @override
+  Widget build(BuildContext context) {
+    return Theme(
+      data: mkVaultTheme(),
+      child: Scaffold(
+        body: StreamBuilder<OpenedKdbxFiles>(
+          stream: _bloc.openedFilesChanged,
+          initialData: _bloc.openedFiles,
+          builder: (context, snapshot) {
+            // One backup per file per session, taken as the vault opens,
+            // so there is always a "before this session" copy.
+            for (final file in _files) {
+              if (_backedUpOnOpen.add(file)) {
+                final source = _bloc.fileForKdbxFile(file).fileSource;
+                final local = MkVaultServices.localFileFor(source);
+                if (local != null) {
+                  unawaited(MkVaultServices.createBackup(local));
+                }
+              }
+            }
+            return Focus(
+              onKeyEvent: (node, event) {
+                if (event is KeyDownEvent &&
+                    HardwareKeyboard.instance.isControlPressed &&
+                    event.logicalKey == LogicalKeyboardKey.keyF) {
+                  _searchFocus.requestFocus();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: Column(
+                children: [
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _sidebar(),
+                        const VerticalDivider(width: 1),
+                        if (_view == _MkView.security)
+                          Expanded(child: _securityView())
+                        else if (_view == _MkView.backup)
+                          Expanded(child: _backupView())
+                        else ...[
+                          SizedBox(width: 470, child: _listPane()),
+                          const VerticalDivider(width: 1),
+                          Expanded(
+                            child: _selected == null
+                                ? _emptyDetail()
+                                : MkDetailPanel(
+                                    key: ValueKey(
+                                      _selected!.uuid.toString(),
+                                    ),
+                                    entry: _selected!,
+                                    onChanged: () async {
+                                      if (_selected != null &&
+                                          mkIsTrashed(_selected!) &&
+                                          _view != _MkView.trash) {
+                                        _selected = null;
+                                      }
+                                      setState(() {});
+                                      await _saveAll();
+                                    },
+                                  ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  _statusBar(),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  // --------------------------------------------------------------- sidebar
+
+  Widget _sidebar() {
+    final live = _liveEntries;
+    final trashed = _allEntries.where(mkIsTrashed).length;
+    final notes = live.where((e) => mkTypeOf(e) == MkItemType.note).length;
+    final cards = live.where((e) => mkTypeOf(e) == MkItemType.card).length;
+    final keys = live.where((e) => mkTypeOf(e) == MkItemType.apiKey).length;
+    final ids = live.where((e) => mkTypeOf(e) == MkItemType.idDoc).length;
+
+    return Container(
+      width: 292,
+      color: MkColors.panel,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+            child: Row(
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    gradient: MkColors.goldGradient,
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                  child: const Icon(
+                    Icons.lock,
+                    color: Color(0xFF1A1408),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 13),
+                const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'MK Vault',
+                      style: TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Text(
+                          'OFFLINE',
+                          style: TextStyle(
+                            color: MkColors.textMuted,
+                            fontSize: 10.5,
+                            letterSpacing: 2.5,
+                          ),
+                        ),
+                        SizedBox(width: 6),
+                        Icon(
+                          Icons.circle,
+                          size: 7,
+                          color: MkColors.gold,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                _sideItem(
+                  icon: Icons.grid_view,
+                  label: 'All Items',
+                  count: live.length,
+                  selected: _view == _MkView.all,
+                  onTap: () => _select(_MkView.all),
+                ),
+                _sideItem(
+                  icon: Icons.star_border,
+                  label: 'Favorites',
+                  count: live.where(mkIsFavorite).length,
+                  selected: _view == _MkView.favorites,
+                  onTap: () => _select(_MkView.favorites),
+                ),
+                _sideItem(
+                  icon: Icons.schedule,
+                  label: 'Recent',
+                  count: _recentEntries().length,
+                  selected: _view == _MkView.recent,
+                  onTap: () => _select(_MkView.recent),
+                ),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(10, 16, 10, 6),
+                  child: Text(
+                    'Categories',
+                    style: TextStyle(
+                      color: MkColors.textMuted,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+                for (final group in _categories)
+                  _sideItem(
+                    icon: _categoryIcon(group.name.get() ?? ''),
+                    label: group.name.get() ?? 'Category',
+                    count: _countIn(group),
+                    selected: _view == _MkView.group && _group == group,
+                    onTap: () => _select(_MkView.group, group: group),
+                  ),
+                InkWell(
+                  onTap: _addCategory,
+                  borderRadius: BorderRadius.circular(10),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    child: Row(
+                      children: [
+                        Icon(Icons.add, size: 19, color: MkColors.gold),
+                        SizedBox(width: 12),
+                        Text(
+                          'Add Category',
+                          style: TextStyle(color: MkColors.gold),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const Divider(height: 24),
+                _sideItem(
+                  icon: Icons.note_outlined,
+                  label: 'Secure Notes',
+                  count: notes,
+                  selected: _view == _MkView.type && _type == MkItemType.note,
+                  onTap: () => _select(_MkView.type, type: MkItemType.note),
+                ),
+                _sideItem(
+                  icon: Icons.credit_card_outlined,
+                  label: 'Cards & Identities',
+                  count: cards,
+                  selected: _view == _MkView.type && _type == MkItemType.card,
+                  onTap: () => _select(_MkView.type, type: MkItemType.card),
+                ),
+                _sideItem(
+                  icon: Icons.code,
+                  label: 'API / SSH Keys',
+                  count: keys,
+                  selected:
+                      _view == _MkView.type && _type == MkItemType.apiKey,
+                  onTap: () => _select(_MkView.type, type: MkItemType.apiKey),
+                ),
+                _sideItem(
+                  icon: Icons.badge_outlined,
+                  label: 'IDs & Govt Records',
+                  count: ids,
+                  selected:
+                      _view == _MkView.type && _type == MkItemType.idDoc,
+                  onTap: () => _select(_MkView.type, type: MkItemType.idDoc),
+                ),
+                _sideItem(
+                  icon: Icons.delete_outline,
+                  label: 'Trash',
+                  count: trashed,
+                  selected: _view == _MkView.trash,
+                  onTap: () => _select(_MkView.trash),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Column(
+              children: [
+                _sideItem(
+                  icon: Icons.tune,
+                  label: 'Settings',
+                  selected: false,
+                  onTap: () => Navigator.of(
+                    context,
+                  ).push(PreferencesScreen.route()),
+                ),
+                _sideItem(
+                  icon: Icons.shield_outlined,
+                  label: 'Security Center',
+                  selected: _view == _MkView.security,
+                  onTap: () => _select(_MkView.security),
+                ),
+                _sideItem(
+                  icon: Icons.cloud_upload_outlined,
+                  label: 'Backup & Restore',
+                  selected: _view == _MkView.backup,
+                  onTap: () => _select(_MkView.backup),
+                ),
+                _sideItem(
+                  icon: Icons.info_outline,
+                  label: 'About / Check for updates',
+                  selected: false,
+                  onTap: () => AuthPassAboutDialog.openDialog(context),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  IconData _categoryIcon(String name) => switch (name.toLowerCase()) {
+    'social' => Icons.people_outline,
+    'ott' => Icons.play_arrow_outlined,
+    'banking' => Icons.account_balance_outlined,
+    'work' => Icons.work_outline,
+    'shopping' => Icons.shopping_cart_outlined,
+    'gmail' => Icons.mail_outline,
+    _ => Icons.folder_outlined,
+  };
+
+  Widget _sideItem({
+    required IconData icon,
+    required String label,
+    int? count,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: selected ? MkColors.selected : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: selected
+                  ? Border.all(color: MkColors.selectedBorder)
+                  : null,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 20,
+                  color: selected ? MkColors.goldLight : MkColors.textMuted,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      color: selected
+                          ? MkColors.textPrimary
+                          : MkColors.textMuted,
+                    ),
+                  ),
+                ),
+                if (count != null)
+                  Text(
+                    '$count',
+                    style: const TextStyle(
+                      color: MkColors.textMuted,
+                      fontSize: 13,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // -------------------------------------------------------------- list pane
+
+  Widget _listPane() {
+    final entries = _visibleEntries;
+    final categoryNames = {
+      for (final e in _liveEntries) mkCategoryOf(e),
+    }.toList()..sort();
+    return Container(
+      color: MkColors.background,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 20, 22, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    focusNode: _searchFocus,
+                    decoration: const InputDecoration(
+                      hintText: 'Search in vault (Ctrl + F)',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: MkColors.panelLight,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: MkColors.cardBorder),
+                  ),
+                  child: DropdownButton<String?>(
+                    value: _categoryFilter,
+                    underline: const SizedBox(),
+                    hint: const Text('All Categories'),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('All Categories'),
+                      ),
+                      for (final name in categoryNames)
+                        DropdownMenuItem<String?>(
+                          value: name,
+                          child: Text(name),
+                        ),
+                    ],
+                    onChanged: (value) =>
+                        setState(() => _categoryFilter = value),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: MkColors.goldGradient,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.transparent,
+                      shadowColor: Colors.transparent,
+                      foregroundColor: const Color(0xFF1A1408),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 14,
+                      ),
+                    ),
+                    onPressed: _addItem,
+                    icon: const Icon(Icons.add, size: 20),
+                    label: const Text(
+                      'Add Item',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 10, 16, 4),
+            child: Row(
+              children: [
+                Text(
+                  '$_viewTitle (${entries.length})',
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  'Sort: ${_sortByName ? 'Name' : 'Updated'}',
+                  style: const TextStyle(
+                    color: MkColors.textMuted,
+                    fontSize: 13,
+                  ),
+                ),
+                PopupMenuButton<bool>(
+                  icon: const Icon(Icons.arrow_drop_down),
+                  onSelected: (byName) => setState(() => _sortByName = byName),
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(value: true, child: Text('Name')),
+                    PopupMenuItem(value: false, child: Text('Updated')),
+                  ],
+                ),
+                IconButton(
+                  icon: Icon(_grid ? Icons.view_list : Icons.grid_view),
+                  tooltip: _grid ? 'List view' : 'Grid view',
+                  onPressed: () => setState(() => _grid = !_grid),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: entries.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Nothing here yet.\nUse "+ Add Item" to add the first one.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: MkColors.textMuted),
+                    ),
+                  )
+                : _grid
+                ? GridView.builder(
+                    padding: const EdgeInsets.all(18),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
+                          childAspectRatio: 1.55,
+                        ),
+                    itemCount: entries.length,
+                    itemBuilder: (context, index) =>
+                        _itemCard(entries[index], compact: true),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(18, 6, 18, 18),
+                    itemCount: entries.length,
+                    itemBuilder: (context, index) => _itemCard(entries[index]),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _itemCard(KdbxEntry entry, {bool compact = false}) {
+    final selected = _selected == entry;
+    final updated = entry.times.lastModificationTime.get();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: selected ? MkColors.selected : MkColors.card,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: () => setState(() => _selected = entry),
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: EdgeInsets.all(compact ? 12 : 14),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: selected
+                    ? MkColors.selectedBorder
+                    : MkColors.cardBorder,
+              ),
+            ),
+            child: Row(
+              children: [
+                MkBrandTile(entry: entry, size: compact ? 40 : 50),
+                const SizedBox(width: 13),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        entry.label ?? 'Untitled',
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        compact
+                            ? mkCategoryOf(entry)
+                            : '${mkCategoryOf(entry)}'
+                                  '${updated != null ? '  •  ${DateFormat('dd MMM yyyy').format(updated)}' : ''}',
+                        style: const TextStyle(
+                          color: MkColors.textMuted,
+                          fontSize: 12.5,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(
+                    mkIsFavorite(entry) ? Icons.star : Icons.star_border,
+                    color: mkIsFavorite(entry)
+                        ? MkColors.gold
+                        : MkColors.textMuted,
+                    size: 21,
+                  ),
+                  onPressed: () async {
+                    mkSetFavorite(entry, !mkIsFavorite(entry));
+                    setState(() {});
+                    await _saveAll();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _emptyDetail() {
+    return Container(
+      color: MkColors.panel,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 76,
+              height: 76,
+              decoration: BoxDecoration(
+                gradient: MkColors.goldGradient,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: const Icon(
+                Icons.lock,
+                color: Color(0xFF1A1408),
+                size: 38,
+              ),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Select an item to see its details.',
+              style: TextStyle(color: MkColors.textMuted, fontSize: 15),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------- security view
+
+  Widget _securityView() {
+    final entries = _liveEntries;
+    final passwords = [
+      for (final e in entries) mkGet(e, KdbxKeyCommon.PASSWORD),
+    ].where((p) => p.isNotEmpty).toList();
+    final strong = passwords.where(mkPasswordIsStrong).length;
+    final weak = passwords.where(mkPasswordIsWeak).length;
+    final seen = <String>{};
+    var duplicates = 0;
+    for (final password in passwords) {
+      if (!seen.add(password)) {
+        duplicates++;
+      }
+    }
+    final expiring = mkExpiryWatch(entries);
+    return Container(
+      color: MkColors.background,
+      child: ListView(
+        padding: const EdgeInsets.all(26),
+        children: [
+          const Text(
+            'Security Center',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Password health and everything that is about to expire. '
+            'All checks run on this device only.',
+            style: TextStyle(color: MkColors.textMuted),
+          ),
+          const SizedBox(height: 22),
+          Row(
+            children: [
+              _statCard('Saved', '${entries.length}', Icons.bookmark_outline),
+              _statCard(
+                'Strong',
+                '$strong',
+                Icons.verified_outlined,
+                color: MkColors.success,
+              ),
+              _statCard(
+                'Weak',
+                '$weak',
+                Icons.warning_amber_outlined,
+                color: MkColors.danger,
+              ),
+              _statCard(
+                'Duplicate',
+                '$duplicates',
+                Icons.copy_all_outlined,
+                color: MkColors.gold,
+              ),
+            ],
+          ),
+          const SizedBox(height: 28),
+          const Text(
+            'Expiry watch',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 10),
+          if (expiring.isEmpty)
+            const Text(
+              'Nothing expires in the next 90 days.',
+              style: TextStyle(color: MkColors.textMuted),
+            )
+          else
+            for (final item in expiring)
+              Card(
+                child: ListTile(
+                  leading: MkBrandTile(entry: item.entry, size: 40),
+                  title: Text(item.entry.label ?? 'Untitled'),
+                  subtitle: Text(
+                    '${item.fieldLabel} — '
+                    '${DateFormat('dd MMM yyyy').format(item.date)}',
+                  ),
+                  trailing: Text(
+                    item.daysLeft < 0
+                        ? 'Expired ${-item.daysLeft} d ago'
+                        : item.daysLeft == 0
+                        ? 'Expires today'
+                        : '${item.daysLeft} days left',
+                    style: TextStyle(
+                      color: item.daysLeft < 30
+                          ? MkColors.danger
+                          : MkColors.gold,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  onTap: () => setState(() {
+                    _view = _MkView.all;
+                    _selected = item.entry;
+                  }),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statCard(
+    String label,
+    String value,
+    IconData icon, {
+    Color color = MkColors.textPrimary,
+  }) {
+    return Expanded(
+      child: Card(
+        margin: const EdgeInsets.only(right: 14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+          child: Column(
+            children: [
+              Icon(icon, color: color, size: 26),
+              const SizedBox(height: 10),
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w700,
+                  color: color,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                style: const TextStyle(color: MkColors.textMuted),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------ backup view
+
+  Widget _backupView() {
+    return Container(
+      color: MkColors.background,
+      child: ListView(
+        padding: const EdgeInsets.all(26),
+        children: [
+          const Text(
+            'Backup & Restore',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Every time the vault is saved, a copy of the encrypted vault '
+            'file is kept next to it. The last 10 copies are kept.',
+            style: TextStyle(color: MkColors.textMuted),
+          ),
+          const SizedBox(height: 20),
+          for (final file in _files) _backupSection(file),
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.table_view_outlined),
+              title: const Text('Export to Excel (.xlsx)'),
+              subtitle: const Text(
+                'One sheet per category, for viewing and printing.',
+              ),
+              trailing: FilledButton(
+                onPressed: _exportExcel,
+                child: const Text('Export'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _backupSection(KdbxFile file) {
+    final source = _bloc.fileForKdbxFile(file).fileSource;
+    final local = MkVaultServices.localFileFor(source);
+    if (local == null) {
+      return const Card(
+        child: ListTile(
+          leading: Icon(Icons.cloud_off_outlined),
+          title: Text('This vault is not stored as a local file.'),
+          subtitle: Text('Rolling backups only work for local vault files.'),
+        ),
+      );
+    }
+    final dir = MkVaultServices.backupDir(local);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.folder_outlined, color: MkColors.gold),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    local.path,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                FilledButton.icon(
+                  onPressed: () async {
+                    await MkVaultServices.createBackup(local);
+                    if (mounted) {
+                      setState(() {});
+                    }
+                  },
+                  icon: const Icon(Icons.backup_outlined, size: 18),
+                  label: const Text('Back up now'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Backups: ${dir.path}',
+              style: const TextStyle(
+                color: MkColors.textMuted,
+                fontSize: 12.5,
+              ),
+            ),
+            const SizedBox(height: 10),
+            FutureBuilder<List<io.File>>(
+              future: MkVaultServices.listBackups(dir),
+              builder: (context, snapshot) {
+                final backups = snapshot.data ?? const <io.File>[];
+                if (backups.isEmpty) {
+                  return const Text(
+                    'No backups yet. Save the vault once and the first '
+                    'copy appears here.',
+                    style: TextStyle(color: MkColors.textMuted),
+                  );
+                }
+                return Column(
+                  children: [
+                    for (final backup in backups)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.history, size: 19),
+                        title: Text(path.basename(backup.path)),
+                        subtitle: Text(
+                          '${(backup.statSync().size / 1024).toStringAsFixed(0)} KB',
+                        ),
+                        trailing: TextButton(
+                          onPressed: () =>
+                              _restoreBackup(local, backup),
+                          child: const Text('Restore'),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _restoreBackup(io.File vaultFile, io.File backup) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Restore this backup?'),
+        content: Text(
+          'The current vault file will be replaced by '
+          '"${path.basename(backup.path)}" and the vault will be locked. '
+          'Anything saved after that backup was taken will be lost.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Restore'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) {
+      return;
+    }
+    // Keep a safety copy of the current state before overwriting it.
+    await MkVaultServices.createBackup(vaultFile);
+    await backup.copy(vaultFile.path);
+    await _lock();
+  }
+
+  Future<void> _exportExcel() async {
+    final warn = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Export to Excel?'),
+        content: const Text(
+          'The Excel file is NOT encrypted. Anyone who opens it can read '
+          'every password in plain text.\n\n'
+          'Use it for viewing and printing only. Your real backup stays '
+          'the encrypted vault file.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Export anyway'),
+          ),
+        ],
+      ),
+    );
+    if (warn != true || _files.isEmpty || !mounted) {
+      return;
+    }
+    final byCategory = <String, List<KdbxEntry>>{};
+    for (final entry in _liveEntries) {
+      byCategory.putIfAbsent(mkCategoryOf(entry), () => []).add(entry);
+    }
+    final source = _bloc.fileForKdbxFile(_files.first).fileSource;
+    final local = MkVaultServices.localFileFor(source);
+    if (local == null) {
+      return;
+    }
+    final out = await MkVaultServices.exportExcel(local, byCategory);
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Excel file written to ${out.path}'),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  // -------------------------------------------------------------- status bar
+
+  Widget _statusBar() {
+    final dirty = _files.any((f) => f.isDirty);
+    return Container(
+      height: 40,
+      color: MkColors.panel,
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      child: Row(
+        children: [
+          const Icon(Icons.lock_outline, size: 15, color: MkColors.textMuted),
+          const SizedBox(width: 7),
+          const Text(
+            'Vault encrypted (AES-256)',
+            style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
+          ),
+          _statusDivider(),
+          const Icon(Icons.wifi_off, size: 15, color: MkColors.textMuted),
+          const SizedBox(width: 7),
+          const Text(
+            'Offline',
+            style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
+          ),
+          _statusDivider(),
+          const Icon(
+            Icons.schedule,
+            size: 15,
+            color: MkColors.textMuted,
+          ),
+          const SizedBox(width: 7),
+          const Text(
+            'Auto-lock in 5 min',
+            style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
+          ),
+          const Spacer(),
+          if (dirty)
+            const Padding(
+              padding: EdgeInsets.only(right: 10),
+              child: Text(
+                'Unsaved changes',
+                style: TextStyle(color: MkColors.gold, fontSize: 12.5),
+              ),
+            ),
+          TextButton.icon(
+            onPressed: _saveAll,
+            icon: const Icon(Icons.save_outlined, size: 16),
+            label: const Text('Save'),
+          ),
+          TextButton.icon(
+            onPressed: _lock,
+            icon: const Icon(Icons.exit_to_app, size: 16),
+            label: const Text('Lock'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusDivider() => Container(
+    width: 1,
+    height: 18,
+    margin: const EdgeInsets.symmetric(horizontal: 16),
+    color: MkColors.cardBorder,
+  );
+}
+
+class _AddChoice {
+  const _AddChoice({required this.type, required this.title, this.group});
+
+  final MkItemType type;
+  final String title;
+  final KdbxGroup? group;
+}
+
+/// First step of Add Item: pick the item type, a title and the category.
+class _AddItemDialog extends StatefulWidget {
+  const _AddItemDialog();
+
+  @override
+  State<_AddItemDialog> createState() => _AddItemDialogState();
+}
+
+class _AddItemDialogState extends State<_AddItemDialog> {
+  MkItemType _type = MkItemType.login;
+  final TextEditingController _title = TextEditingController();
+  KdbxGroup? _group;
+
+  @override
+  void dispose() {
+    _title.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bloc = context.read<KdbxBloc>();
+    final file = bloc.openedFilesKdbx.first;
+    final groups = file.body.rootGroup.getAllGroups();
+    return AlertDialog(
+      title: const Text('Add Item'),
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final type in MkItemType.values)
+                  ChoiceChip(
+                    label: Text(type.label),
+                    avatar: Icon(type.icon, size: 17),
+                    selected: _type == type,
+                    onSelected: (_) => setState(() => _type = type),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _title,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Title (for example "Gmail — Personal")',
+              ),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<KdbxGroup?>(
+              initialValue: _group,
+              decoration: const InputDecoration(labelText: 'Category'),
+              items: [
+                DropdownMenuItem<KdbxGroup?>(
+                  value: null,
+                  child: Text(
+                    '${file.body.rootGroup.name.get() ?? 'Vault'} (top level)',
+                  ),
+                ),
+                for (final group in groups)
+                  if (group != file.recycleBin)
+                    DropdownMenuItem<KdbxGroup?>(
+                      value: group,
+                      child: Text(
+                        group.breadcrumbs
+                            .map((g) => g.name.get() ?? '')
+                            .join(' / '),
+                      ),
+                    ),
+              ],
+              onChanged: (group) => setState(() => _group = group),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(
+            _AddChoice(
+              type: _type,
+              title: _title.text.trim().isEmpty
+                  ? 'Untitled'
+                  : _title.text.trim(),
+              group: _group,
+            ),
+          ),
+          child: const Text('Continue'),
+        ),
+      ],
+    );
+  }
+}
