@@ -348,7 +348,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
   }
 
   /// "Add one more account" of the service panel: creates a login in
-  /// the same category as [template], titled "<Service> — " for
+  /// the same category as [template], titled `<Service> — ` for
   /// Mahesh to complete, with the service's website and brand icon
   /// carried over, and opens the edit form on it.
   Future<void> _addAccount(KdbxEntry template) async {
@@ -1149,7 +1149,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     ],
                   ),
                 ),
-                if (trailing != null) trailing,
+                ?trailing,
               ],
             ),
           ),
