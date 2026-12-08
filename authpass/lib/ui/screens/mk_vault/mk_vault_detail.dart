@@ -41,7 +41,7 @@ class MkDetailPanel extends StatelessWidget {
         recoveryHeaderShown = true;
         children.add(
           const Padding(
-            padding: EdgeInsets.only(top: 12, bottom: 2),
+            padding: EdgeInsets.only(top: 12, bottom: 4),
             child: Row(
               children: [
                 Icon(Icons.shield_outlined, size: 18, color: MkColors.gold),
@@ -92,12 +92,12 @@ class MkDetailPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 14, 5),
+            padding: const EdgeInsets.fromLTRB(20, 16, 16, 8),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 MkBrandTile(entry: entry, size: 54),
-                const SizedBox(width: 13),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -109,7 +109,7 @@ class MkDetailPanel extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 4),
                       Text(
                         '${mkCategoryOf(entry)} • ${type.label}',
                         style: const TextStyle(
@@ -167,16 +167,16 @@ class MkDetailPanel extends StatelessWidget {
               ],
             ),
           ),
-          const Divider(height: 18),
+          const Divider(height: 16),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
               children: children,
             ),
           ),
           const Divider(height: 1),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             child: Row(
               children: [
                 const Icon(
@@ -337,7 +337,7 @@ class _RecoveryCodesRow extends StatelessWidget {
             child: Row(
               children: const [
                 Icon(Icons.key_outlined, size: 18, color: MkColors.textMuted),
-                SizedBox(width: 9),
+                SizedBox(width: 8),
                 Text(
                   'Recovery Codes',
                   style: TextStyle(color: MkColors.textMuted, fontSize: 12),
@@ -347,10 +347,10 @@ class _RecoveryCodesRow extends StatelessWidget {
           ),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: MkColors.panelLight,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(MkRadius.inner),
                 border: Border.all(color: MkColors.cardBorder),
               ),
               child: Row(
@@ -531,15 +531,15 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
                 ],
                 onChanged: (group) => setState(() => _group = group),
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 8),
               for (final field in _controllers.keys)
                 Padding(
-                  padding: const EdgeInsets.only(top: 9),
+                  padding: const EdgeInsets.only(top: 12),
                   child: _fieldEditor(field, _controllers[field]!),
                 ),
               if (_type == MkItemType.login)
                 Padding(
-                  padding: const EdgeInsets.only(top: 9),
+                  padding: const EdgeInsets.only(top: 12),
                   child: _fieldEditor(
                     MkField(
                       MkKeys.otp,
@@ -550,7 +550,7 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
                     _otpController,
                   ),
                 ),
-              const SizedBox(height: 7),
+              const SizedBox(height: 8),
               const Text(
                 'Tip: the full editor (detail panel menu) can also edit '
                 'attachments, icons and every other field.',

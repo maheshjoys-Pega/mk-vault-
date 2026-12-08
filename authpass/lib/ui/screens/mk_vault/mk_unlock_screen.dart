@@ -175,7 +175,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 380),
               child: Padding(
-                padding: const EdgeInsets.all(28),
+                padding: const EdgeInsets.all(24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -186,7 +186,9 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                         height: 74,
                         decoration: BoxDecoration(
                           gradient: MkColors.goldGradient,
-                          borderRadius: BorderRadius.circular(19),
+                          borderRadius: BorderRadius.circular(
+                            MkRadius.container,
+                          ),
                         ),
                         child: const Icon(
                           Icons.lock,
@@ -195,7 +197,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 16),
                     const Text(
                       'MK Vault',
                       textAlign: TextAlign.center,
@@ -204,7 +206,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 8),
                     Text(
                       _source == null
                           ? 'Create a new vault or open an existing one'
@@ -267,7 +269,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                         onSubmitted: (_) => _unlock(),
                       ),
                       if (_error != null) ...[
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         Text(
                           _error!,
                           textAlign: TextAlign.center,
@@ -277,13 +279,13 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                           ),
                         ),
                       ],
-                      const SizedBox(height: 18),
+                      const SizedBox(height: 16),
                       _goldButton(
                         label: 'Unlock',
                         busy: _busy,
                         onPressed: _unlock,
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                       TextButton(
                         onPressed: _busy ? null : _openDifferentVault,
                         child: const Text('Open a different vault'),
@@ -303,7 +305,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                         onPressed: () =>
                             Navigator.of(context).push(CreateFile.route()),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                       TextButton(
                         onPressed: _openDifferentVault,
                         child: const Text('Open an existing vault'),
@@ -336,7 +338,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
           foregroundColor: const Color(0xFF1A1408),
           minimumSize: const Size.fromHeight(48),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(MkRadius.element),
           ),
         ),
         onPressed: busy ? null : onPressed,

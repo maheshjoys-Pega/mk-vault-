@@ -100,7 +100,7 @@ class MkBrandTile extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           color: MkColors.panelLight,
-          borderRadius: BorderRadius.circular(size * 0.24),
+          borderRadius: BorderRadius.circular(_tileRadius(size)),
         ),
         clipBehavior: Clip.antiAlias,
         child: Image.memory(
@@ -147,7 +147,7 @@ class MkBrandTile extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(size * 0.24),
+        borderRadius: BorderRadius.circular(_tileRadius(size)),
       ),
       alignment: Alignment.center,
       child: child,
@@ -165,6 +165,11 @@ class MkBrandTile extends StatelessWidget {
     return (words[0].substring(0, 1) + words[1].substring(0, 1)).toUpperCase();
   }
 }
+
+/// Tile corners follow the Astryx radius scale by role: element (12)
+/// for full size tiles, inner (8) for small ones.
+double _tileRadius(double size) =>
+    size >= 40 ? MkRadius.element : MkRadius.inner;
 
 /// One labelled value row of the detail panel, in the locked layout:
 /// icon + label on the left, value box on the right. Protected values are
@@ -208,7 +213,7 @@ class _MkFieldRowState extends State<MkFieldRow> {
             child: Row(
               children: [
                 Icon(field.icon, size: 18, color: MkColors.textMuted),
-                const SizedBox(width: 9),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     field.label,
@@ -223,10 +228,10 @@ class _MkFieldRowState extends State<MkFieldRow> {
           ),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: MkColors.panelLight,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(MkRadius.inner),
                 border: Border.all(color: MkColors.cardBorder),
               ),
               child: Row(
@@ -368,7 +373,7 @@ class _MkOtpRowState extends State<MkOtpRow> {
             child: Row(
               children: const [
                 Icon(Icons.apps, size: 18, color: MkColors.textMuted),
-                SizedBox(width: 9),
+                SizedBox(width: 8),
                 Text(
                   'OTP / 2FA',
                   style: TextStyle(color: MkColors.textMuted, fontSize: 12),
@@ -378,10 +383,10 @@ class _MkOtpRowState extends State<MkOtpRow> {
           ),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: MkColors.panelLight,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(MkRadius.inner),
                 border: Border.all(color: MkColors.cardBorder),
               ),
               child: Row(
