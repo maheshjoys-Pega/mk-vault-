@@ -10,6 +10,7 @@ import 'package:authpass/ui/screens/mk_vault/mk_vault_detail.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_vault_widgets.dart';
 import 'package:authpass/ui/screens/preferences.dart';
 import 'package:authpass/utils/mk_id_seed.dart';
+import 'package:authpass/utils/mk_service_groups.dart';
 import 'package:authpass/utils/mk_social_seed.dart';
 import 'package:authpass/utils/mk_vault_services.dart';
 import 'package:flutter/material.dart';
@@ -23,6 +24,18 @@ import 'package:provider/provider.dart';
 final _logger = Logger('mk_vault_screen');
 
 enum _MkView { all, favorites, recent, group, type, trash, security, backup }
+
+/// One row of the item list: either a single entry, or a service whose
+/// accounts are grouped into one item (see mk_service_groups.dart).
+class _MkRow {
+  const _MkRow.entry(this.entry) : group = null;
+  const _MkRow.service(this.group) : entry = null;
+
+  final KdbxEntry? entry;
+  final MkServiceGroup? group;
+
+  bool get isService => group != null;
+}
 
 /// MK Vault's home screen (Windows desktop): the three pane layout of the
 /// approved design — category sidebar, item cards, detail panel — over a
@@ -334,6 +347,65 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     }
   }
 
+  /// "Add one more account" of the service panel: creates a login in
+  /// the same category as [template], titled "<Service> — " for
+  /// Mahesh to complete, with the service's website and brand icon
+  /// carried over, and opens the edit form on it.
+  Future<void> _addAccount(KdbxEntry template) async {
+    final file = template.file;
+    final group = template.parent ?? file.body.rootGroup;
+    final entry = _bloc.createEntry(file: file, group: group);
+    mkSetType(entry, MkItemType.login);
+    entry.label = '${mkServiceNameOf(template)} — ';
+    final url = mkGet(template, KdbxKeyCommon.URL);
+    if (url.isNotEmpty) {
+      mkSet(entry, KdbxKeyCommon.URL, url);
+    }
+    if (template.customIcon != null) {
+      entry.customIcon = template.customIcon;
+    }
+    setState(() => _selected = entry);
+    final changed = await MkEntryEditDialog.show(context, entry: entry);
+    if (changed == true) {
+      await _saveAll();
+    } else {
+      _bloc.discardUntouchedNewEntry(entry);
+      if (mounted) {
+        setState(() => _selected = template);
+      }
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  /// The list rows for [entries]: services collapse into one row at
+  /// their first account's position. The Trash never groups — a
+  /// trashed account is restored or deleted on its own.
+  List<_MkRow> _rowsFor(List<KdbxEntry> entries) {
+    if (_view == _MkView.trash) {
+      return [for (final e in entries) _MkRow.entry(e)];
+    }
+    final groups = mkServiceGroups(entries);
+    if (groups.isEmpty) {
+      return [for (final e in entries) _MkRow.entry(e)];
+    }
+    final grouped = {for (final g in groups) ...g.accounts};
+    final emitted = <MkServiceGroup>{};
+    final rows = <_MkRow>[];
+    for (final e in entries) {
+      if (!grouped.contains(e)) {
+        rows.add(_MkRow.entry(e));
+        continue;
+      }
+      final group = mkGroupOf(e, groups)!;
+      if (emitted.add(group)) {
+        rows.add(_MkRow.service(group));
+      }
+    }
+    return rows;
+  }
+
   // ----------------------------------------------------------------- build
 
   @override
@@ -387,25 +459,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                         else ...[
                           SizedBox(width: 438, child: _listPane()),
                           const VerticalDivider(width: 1),
-                          Expanded(
-                            child: _selected == null
-                                ? _emptyDetail()
-                                : MkDetailPanel(
-                                    key: ValueKey(
-                                      _selected!.uuid.toString(),
-                                    ),
-                                    entry: _selected!,
-                                    onChanged: () async {
-                                      if (_selected != null &&
-                                          mkIsTrashed(_selected!) &&
-                                          _view != _MkView.trash) {
-                                        _selected = null;
-                                      }
-                                      setState(() {});
-                                      await _saveAll();
-                                    },
-                                  ),
-                          ),
+                          Expanded(child: _detailArea()),
                         ],
                       ],
                     ),
@@ -420,17 +474,65 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     );
   }
 
+  /// The detail area: the service panel when the selection belongs
+  /// to a service (grouped accounts, or a lone account of a known
+  /// service), the single item panel otherwise.
+  Widget _detailArea() {
+    final selected = _selected;
+    if (selected == null) {
+      return _emptyDetail();
+    }
+    Future<void> onChanged() async {
+      if (_selected != null &&
+          mkIsTrashed(_selected!) &&
+          _view != _MkView.trash) {
+        _selected = null;
+      }
+      setState(() {});
+      await _saveAll();
+    }
+
+    if (!mkIsTrashed(selected)) {
+      final groups = mkServiceGroups(_liveEntries);
+      final group = mkGroupOf(selected, groups);
+      if (group != null || mkLooksLikeService(selected)) {
+        final accounts = group?.accounts ?? [selected];
+        return MkServiceDetailPanel(
+          key: ValueKey(
+            'mk-service-${group?.category ?? mkCategoryOf(selected)}'
+            '-${group?.name ?? mkServiceNameOf(selected)}'
+            '-${accounts.length}',
+          ),
+          serviceName: group?.name ?? mkServiceNameOf(selected),
+          category: group?.category ?? mkCategoryOf(selected),
+          accounts: accounts,
+          initialEntry: selected,
+          onChanged: onChanged,
+          onAddAccount: _addAccount,
+        );
+      }
+    }
+    return MkDetailPanel(
+      key: ValueKey(selected.uuid.toString()),
+      entry: selected,
+      onChanged: onChanged,
+    );
+  }
+
   // ---------------------------------------------------------- actions menu
 
-  /// The Actions menu button, at the right end of the list pane's
-  /// toolbar row. There is no separate top bar strip anymore (Mahesh,
-  /// Dec 8, 2026 — the v1.1.2 bar was a tall, empty strip once the
-  /// brand text moved out of it): the panes start directly under the
-  /// window title bar, and the brand lives exactly once, in the
-  /// sidebar header. Settings, Security Center, Backup & Restore,
-  /// Export to Excel and About live in this menu so the sidebar
-  /// carries only item navigation. The button is styled like the
-  /// All Categories dropdown beside it.
+  /// The Actions menu button, pinned full-width at the bottom of the
+  /// sidebar (Mahesh, Dec 8, 2026 — in v1.1.3/v1.1.4 it sat at the
+  /// right end of the list pane's toolbar row; his annotated
+  /// screenshot crossed it out there and drew it at the bottom-left
+  /// instead). There is no separate top bar strip (the v1.1.2 bar was
+  /// a tall, empty strip once the brand text moved out of it): the
+  /// panes start directly under the window title bar, and the brand
+  /// lives exactly once, in the sidebar header. Settings, Security
+  /// Center, Backup & Restore, Export to Excel and About live in this
+  /// menu so the sidebar's scrolling list carries only item
+  /// navigation. The button is styled in the sidebar's language:
+  /// panel-light tone, element radius, gold/cream content.
   Widget _actionsButton() {
     return PopupMenuButton<String>(
       color: MkColors.panelLight,
@@ -490,14 +592,14 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
         ),
       ],
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           color: MkColors.panelLight,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(MkRadius.element),
           border: Border.all(color: MkColors.cardBorder),
         ),
         child: const Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.more_horiz, size: 18, color: MkColors.gold),
             SizedBox(width: 7),
@@ -505,6 +607,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               'Actions',
               style: TextStyle(fontWeight: FontWeight.w700),
             ),
+            Spacer(),
             Icon(Icons.arrow_drop_down, size: 18),
           ],
         ),
@@ -630,12 +733,14 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   onTap: () => _select(_MkView.recent),
                 ),
                 const Padding(
-                  padding: EdgeInsets.fromLTRB(8, 16, 8, 4),
+                  padding: EdgeInsets.fromLTRB(8, 16, 8, 6),
                   child: Text(
-                    'Categories',
+                    'CATEGORIES',
                     style: TextStyle(
                       color: MkColors.textMuted,
-                      fontSize: 11.5,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.3,
                     ),
                   ),
                 ),
@@ -703,6 +808,10 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               ],
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+            child: _actionsButton(),
+          ),
         ],
       ),
     );
@@ -728,18 +837,23 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
-        color: selected ? MkColors.selected : Colors.transparent,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(MkRadius.element),
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(MkRadius.element),
-          child: Container(
+          child: AnimatedContainer(
+            duration: MkMotion.fast,
+            curve: MkMotion.standard,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
+              color: selected ? MkColors.selected : Colors.transparent,
               borderRadius: BorderRadius.circular(MkRadius.element),
-              border: selected
-                  ? Border.all(color: MkColors.selectedBorder)
-                  : null,
+              border: Border.all(
+                color: selected
+                    ? MkColors.selectedBorder
+                    : Colors.transparent,
+              ),
             ),
             child: Row(
               children: [
@@ -780,6 +894,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
 
   Widget _listPane() {
     final entries = _visibleEntries;
+    final rows = _rowsFor(entries);
     final categoryNames = {
       for (final e in _liveEntries) mkCategoryOf(e),
     }.toList()..sort();
@@ -854,8 +969,6 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
-                _actionsButton(),
               ],
             ),
           ),
@@ -864,7 +977,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             child: Row(
               children: [
                 Text(
-                  '$_viewTitle (${entries.length})',
+                  '$_viewTitle (${rows.length})',
                   style: const TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
@@ -895,14 +1008,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             ),
           ),
           Expanded(
-            child: entries.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Nothing here yet.\nUse "+ Add Item" to add the first one.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: MkColors.textMuted),
-                    ),
-                  )
+            child: rows.isEmpty
+                ? _listEmptyState()
                 : _grid
                 ? GridView.builder(
                     padding: const EdgeInsets.all(16),
@@ -913,14 +1020,14 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                           mainAxisSpacing: 12,
                           childAspectRatio: 1.55,
                         ),
-                    itemCount: entries.length,
+                    itemCount: rows.length,
                     itemBuilder: (context, index) =>
-                        _itemCard(entries[index], compact: true),
+                        _rowCard(rows[index], compact: true),
                   )
                 : ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                    itemCount: entries.length,
-                    itemBuilder: (context, index) => _itemCard(entries[index]),
+                    itemCount: rows.length,
+                    itemBuilder: (context, index) => _rowCard(rows[index]),
                   ),
           ),
         ],
@@ -928,28 +1035,92 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     );
   }
 
-  Widget _itemCard(KdbxEntry entry, {bool compact = false}) {
-    final selected = _selected == entry;
-    final updated = entry.times.lastModificationTime.get();
+  Widget _rowCard(_MkRow row, {bool compact = false}) => row.isService
+      ? _serviceCard(row.group!, compact: compact)
+      : _itemCard(row.entry!, compact: compact);
+
+  /// The composed empty state of the item list (the Proton Pass and
+  /// Apple pattern): a quiet icon tile, one short line, and — outside
+  /// the Trash — the add action itself.
+  Widget _listEmptyState() {
+    final isTrash = _view == _MkView.trash;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              color: MkColors.panelLight,
+              borderRadius: BorderRadius.circular(MkRadius.container),
+              border: Border.all(color: MkColors.cardBorder),
+            ),
+            child: Icon(
+              isTrash ? Icons.delete_outline : Icons.inbox_outlined,
+              size: 26,
+              color: MkColors.textMuted,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            isTrash ? 'Trash is empty.' : 'Nothing here yet',
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+          ),
+          if (!isTrash) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Add the first item to this view.',
+              style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: _addItem,
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Add Item'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// The shared card shell of the item list: brand tile, title,
+  /// subtitle, optional trailing widget. The selection wash animates
+  /// with the motion tokens instead of snapping.
+  Widget _cardShell({
+    required KdbxEntry tileEntry,
+    required String title,
+    required String subtitle,
+    required bool selected,
+    required VoidCallback onTap,
+    required bool compact,
+    Widget? trailing,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
-        color: selected ? MkColors.selected : MkColors.card,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(MkRadius.container),
         child: InkWell(
-          onTap: () => setState(() => _selected = entry),
+          onTap: onTap,
           borderRadius: BorderRadius.circular(MkRadius.container),
-          child: Container(
+          child: AnimatedContainer(
+            duration: MkMotion.fast,
+            curve: MkMotion.standard,
             padding: EdgeInsets.all(compact ? 12 : 16),
             decoration: BoxDecoration(
+              color: selected ? MkColors.selected : MkColors.card,
               borderRadius: BorderRadius.circular(MkRadius.container),
               border: Border.all(
-                color: selected ? MkColors.selectedBorder : MkColors.cardBorder,
+                color: selected
+                    ? MkColors.selectedBorder
+                    : MkColors.cardBorder,
               ),
             ),
             child: Row(
               children: [
-                MkBrandTile(entry: entry, size: compact ? 36 : 44),
+                MkBrandTile(entry: tileEntry, size: compact ? 36 : 44),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -957,7 +1128,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        entry.label ?? 'Untitled',
+                        title,
                         style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
@@ -967,10 +1138,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        compact
-                            ? mkCategoryOf(entry)
-                            : '${mkCategoryOf(entry)}'
-                                  '${updated != null ? '  •  ${DateFormat('dd MMM yyyy').format(updated)}' : ''}',
+                        subtitle,
                         style: const TextStyle(
                           color: MkColors.textMuted,
                           fontSize: 11.5,
@@ -981,25 +1149,73 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                     ],
                   ),
                 ),
-                IconButton(
-                  icon: Icon(
-                    mkIsFavorite(entry) ? Icons.star : Icons.star_border,
-                    color: mkIsFavorite(entry)
-                        ? MkColors.gold
-                        : MkColors.textMuted,
-                    size: 20,
-                  ),
-                  onPressed: () async {
-                    mkSetFavorite(entry, !mkIsFavorite(entry));
-                    setState(() {});
-                    await _saveAll();
-                  },
-                ),
+                if (trailing != null) trailing,
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _itemCard(KdbxEntry entry, {bool compact = false}) {
+    final updated = entry.times.lastModificationTime.get();
+    final date = updated != null
+        ? DateFormat('dd MMM yyyy').format(updated)
+        : null;
+    final username = mkTypeOf(entry) == MkItemType.login
+        ? mkGet(entry, KdbxKeyCommon.USER_NAME)
+        : '';
+    // Apple Passwords puts the username on a login's second line — the
+    // most useful fact about it at a glance. Other types keep the
+    // category there; the date follows when there is room.
+    final subtitle = username.isNotEmpty
+        ? (compact || date == null ? username : '$username  •  $date')
+        : (compact || date == null
+              ? mkCategoryOf(entry)
+              : '${mkCategoryOf(entry)}  •  $date');
+    return _cardShell(
+      tileEntry: entry,
+      title: entry.label ?? 'Untitled',
+      subtitle: subtitle,
+      selected: _selected == entry,
+      onTap: () => setState(() => _selected = entry),
+      compact: compact,
+      trailing: IconButton(
+        icon: Icon(
+          mkIsFavorite(entry) ? Icons.star : Icons.star_border,
+          color: mkIsFavorite(entry) ? MkColors.gold : MkColors.textMuted,
+          size: 20,
+        ),
+        onPressed: () async {
+          mkSetFavorite(entry, !mkIsFavorite(entry));
+          setState(() {});
+          await _saveAll();
+        },
+      ),
+    );
+  }
+
+  /// The list card of a grouped service: one row for all its accounts.
+  Widget _serviceCard(MkServiceGroup group, {bool compact = false}) {
+    DateTime? latest;
+    for (final account in group.accounts) {
+      final t = account.times.lastModificationTime.get();
+      if (t != null && (latest == null || t.isAfter(latest))) {
+        latest = t;
+      }
+    }
+    final date = latest != null
+        ? DateFormat('dd MMM yyyy').format(latest)
+        : null;
+    final base = '${group.accounts.length} accounts  •  ${group.category}';
+    return _cardShell(
+      tileEntry: group.primary,
+      title: group.name,
+      subtitle: compact || date == null ? base : '$base  •  $date',
+      selected: _selected != null && group.contains(_selected!),
+      onTap: () => setState(() => _selected = group.primary),
+      compact: compact,
     );
   }
 
@@ -1016,6 +1232,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               decoration: BoxDecoration(
                 gradient: MkColors.goldGradient,
                 borderRadius: BorderRadius.circular(MkRadius.container),
+                boxShadow: MkShadows.med,
               ),
               child: const Icon(
                 Icons.lock,
@@ -1025,8 +1242,13 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             ),
             const SizedBox(height: 16),
             const Text(
+              'No item selected',
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            const Text(
               'Select an item to see its details.',
-              style: TextStyle(color: MkColors.textMuted, fontSize: 13.5),
+              style: TextStyle(color: MkColors.textMuted, fontSize: 13),
             ),
           ],
         ),
@@ -1091,11 +1313,11 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             ],
           ),
           const SizedBox(height: 24),
-          const Text(
-            'Expiry watch',
-            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+          const MkSectionHeader(
+            icon: Icons.schedule_outlined,
+            title: 'Expiry watch',
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           if (expiring.isEmpty)
             const Text(
               'Nothing expires in the next 90 days.',
@@ -1148,8 +1370,16 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
           child: Column(
             children: [
-              Icon(icon, color: color, size: 23),
-              const SizedBox(height: 8),
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(MkRadius.element),
+                ),
+                child: Icon(icon, color: color, size: 21),
+              ),
+              const SizedBox(height: 10),
               Text(
                 value,
                 style: TextStyle(
@@ -1379,7 +1609,10 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     final dirty = _files.any((f) => f.isDirty);
     return Container(
       height: 36,
-      color: MkColors.panel,
+      decoration: const BoxDecoration(
+        color: MkColors.panel,
+        border: Border(top: BorderSide(color: MkColors.borderSubtle)),
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [

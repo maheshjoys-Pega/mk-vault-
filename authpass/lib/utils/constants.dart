@@ -7,7 +7,7 @@ class AppConstants {
 
   /// MK Vault's own release version. The self-update check compares this
   /// against the latest release of the MK Vault GitHub repository.
-  static const mkVaultVersion = '1.1.4'; // NON-NLS
+  static const mkVaultVersion = '1.1.5'; // NON-NLS
 
   static const routeOpenFile = '/openFile'; // NON-NLS
   static const routeOpenFileParamFile = 'file'; // NON-NLS

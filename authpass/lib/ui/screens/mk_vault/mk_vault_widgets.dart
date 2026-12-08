@@ -171,9 +171,14 @@ class MkBrandTile extends StatelessWidget {
 double _tileRadius(double size) =>
     size >= 40 ? MkRadius.element : MkRadius.inner;
 
-/// One labelled value row of the detail panel, in the locked layout:
-/// icon + label on the left, value box on the right. Protected values are
-/// masked until the eye is tapped; every value carries a copy button.
+/// One field of the detail panel, in the layout the leading password
+/// managers converged on (1Password 8, Apple Passwords): the label sits
+/// small and muted above the value, rows are separated by hairlines
+/// instead of boxes inside boxes, and hovering a row washes it with the
+/// state colour while its actions (show, copy) stay visible at the
+/// right end — copy is never hidden behind a menu (the lesson of
+/// Bitwarden's 2026 redesign backlash). Protected values are masked
+/// until the eye is tapped.
 class MkFieldRow extends StatefulWidget {
   const MkFieldRow({
     super.key,
@@ -192,6 +197,7 @@ class MkFieldRow extends StatefulWidget {
 
 class _MkFieldRowState extends State<MkFieldRow> {
   bool _visible = false;
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
@@ -203,76 +209,87 @@ class _MkFieldRowState extends State<MkFieldRow> {
         : masked
         ? '•' * 14
         : value;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          SizedBox(
-            width: 172,
-            child: Row(
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: MkMotion.fast,
+        curve: MkMotion.standard,
+        padding: const EdgeInsets.fromLTRB(8, 7, 4, 9),
+        decoration: BoxDecoration(
+          color: _hovered ? MkColors.hoverWash : Colors.transparent,
+          borderRadius: BorderRadius.circular(MkRadius.element),
+          border: const Border(
+            bottom: BorderSide(color: MkColors.borderSubtle),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Icon(field.icon, size: 18, color: MkColors.textMuted),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    field.label,
-                    style: const TextStyle(
-                      color: MkColors.textMuted,
-                      fontSize: 12,
-                    ),
+                Icon(field.icon, size: 15, color: MkColors.textMuted),
+                const SizedBox(width: 6),
+                Text(
+                  field.label,
+                  style: const TextStyle(
+                    color: MkColors.textMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.4,
                   ),
                 ),
               ],
             ),
-          ),
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: MkColors.panelLight,
-                borderRadius: BorderRadius.circular(MkRadius.inner),
-                border: Border.all(color: MkColors.cardBorder),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      display,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: value.isEmpty
-                            ? MkColors.textMuted
-                            : MkColors.textPrimary,
-                      ),
-                      maxLines: field.multiline && !masked ? 4 : 1,
-                      overflow: TextOverflow.ellipsis,
+            const SizedBox(height: 3),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    display,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      color: value.isEmpty
+                          ? MkColors.textMuted
+                          : MkColors.textPrimary,
                     ),
+                    maxLines: field.multiline && !masked ? 4 : 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  if (field.protected && value.isNotEmpty)
-                    IconButton(
-                      icon: Icon(
-                        _visible
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
-                        size: 19,
-                      ),
-                      tooltip: _visible ? 'Hide' : 'Show',
-                      onPressed: () => setState(() => _visible = !_visible),
+                ),
+                if (field.protected && value.isNotEmpty)
+                  IconButton(
+                    icon: Icon(
+                      _visible
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 18,
                     ),
-                  if (value.isNotEmpty)
-                    IconButton(
-                      icon: const Icon(Icons.copy_outlined, size: 18),
-                      tooltip: 'Copy',
-                      onPressed: () =>
-                          MkClipboard.copy(context, value, field.label),
+                    tooltip: _visible ? 'Hide' : 'Show',
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
                     ),
-                  if (widget.trailing != null) widget.trailing!,
-                ],
-              ),
+                    onPressed: () => setState(() => _visible = !_visible),
+                  ),
+                if (value.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.copy_outlined, size: 17),
+                    tooltip: 'Copy',
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
+                    ),
+                    onPressed: () =>
+                        MkClipboard.copy(context, value, field.label),
+                  ),
+                if (widget.trailing != null) widget.trailing!,
+              ],
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -364,76 +381,77 @@ class _MkOtpRowState extends State<MkOtpRow> {
     final grouped = _code.length == 6
         ? '${_code.substring(0, 3)} ${_code.substring(3)}'
         : _code;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 7, 4, 9),
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: MkColors.borderSubtle)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 172,
-            child: Row(
-              children: const [
-                Icon(Icons.apps, size: 18, color: MkColors.textMuted),
-                SizedBox(width: 8),
-                Text(
-                  'OTP / 2FA',
-                  style: TextStyle(color: MkColors.textMuted, fontSize: 12),
+          const Row(
+            children: [
+              Icon(Icons.apps, size: 15, color: MkColors.textMuted),
+              SizedBox(width: 6),
+              Text(
+                'OTP / 2FA',
+                style: TextStyle(
+                  color: MkColors.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.4,
                 ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: MkColors.panelLight,
-                borderRadius: BorderRadius.circular(MkRadius.inner),
-                border: Border.all(color: MkColors.cardBorder),
               ),
-              child: Row(
-                children: [
-                  Text(
-                    _code.isEmpty ? 'Not set' : grouped,
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 2,
-                      color: _code.isEmpty
-                          ? MkColors.textMuted
-                          : MkColors.textPrimary,
+            ],
+          ),
+          const SizedBox(height: 3),
+          Row(
+            children: [
+              Text(
+                _code.isEmpty ? 'Not set' : grouped,
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 2,
+                  color: _code.isEmpty
+                      ? MkColors.textMuted
+                      : MkColors.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (_code.isNotEmpty) ...[
+                CircularPercentIndicator(
+                  radius: 12,
+                  lineWidth: 3,
+                  percent: _period == 0 ? 0 : _secondsLeft / _period,
+                  backgroundColor: MkColors.cardBorder,
+                  progressColor: MkColors.gold,
+                  center: Text(
+                    '$_secondsLeft',
+                    style: const TextStyle(
+                      fontSize: 9,
+                      color: MkColors.textMuted,
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  if (_code.isNotEmpty) ...[
-                    CircularPercentIndicator(
-                      radius: 12,
-                      lineWidth: 3,
-                      percent: _period == 0 ? 0 : _secondsLeft / _period,
-                      backgroundColor: MkColors.cardBorder,
-                      progressColor: MkColors.gold,
-                      center: Text(
-                        '$_secondsLeft',
-                        style: const TextStyle(
-                          fontSize: 9,
-                          color: MkColors.textMuted,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    const Text(
-                      's',
-                      style: TextStyle(color: MkColors.textMuted, fontSize: 11),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.copy_outlined, size: 18),
-                      tooltip: 'Copy code',
-                      onPressed: () =>
-                          MkClipboard.copy(context, _code, 'OTP code'),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+                ),
+                const SizedBox(width: 4),
+                const Text(
+                  's',
+                  style: TextStyle(color: MkColors.textMuted, fontSize: 11),
+                ),
+                const Spacer(),
+                IconButton(
+                  icon: const Icon(Icons.copy_outlined, size: 17),
+                  tooltip: 'Copy code',
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                  onPressed: () => MkClipboard.copy(context, _code, 'OTP code'),
+                ),
+              ],
+            ],
           ),
         ],
       ),

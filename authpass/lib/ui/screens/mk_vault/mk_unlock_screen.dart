@@ -189,6 +189,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                           borderRadius: BorderRadius.circular(
                             MkRadius.container,
                           ),
+                          boxShadow: MkShadows.high,
                         ),
                         child: const Icon(
                           Icons.lock,
@@ -330,6 +331,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
       decoration: BoxDecoration(
         gradient: MkColors.goldGradient,
         borderRadius: BorderRadius.circular(12),
+        boxShadow: MkShadows.med,
       ),
       child: ElevatedButton(
         style: ElevatedButton.styleFrom(
