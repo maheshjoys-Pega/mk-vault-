@@ -168,6 +168,79 @@ const List<String> mkDocumentTypes = [
   'Other',
 ];
 
+/// The item type a category implies when an item is added from inside
+/// that category (Mahesh, Dec 8, 2026): the Add Item popup adapts to
+/// where it was opened from — Social gets a login, a Banking category
+/// gets the bank card fields, IDs & Govt Records gets the ID fields.
+/// Matching is by whole words of the category name, so "Kids" does not
+/// accidentally read as "IDs". Null means the category implies nothing
+/// and the generic type chooser is shown.
+MkItemType? mkTypeForCategoryName(String? name) {
+  if (name == null) {
+    return null;
+  }
+  final lower = name.toLowerCase();
+  if (lower.contains('bank')) {
+    return MkItemType.card;
+  }
+  final words = lower
+      .split(RegExp(r'[^a-z]+'))
+      .where((w) => w.isNotEmpty)
+      .toSet();
+  if (words.contains('social') || words.contains('ott')) {
+    return MkItemType.login;
+  }
+  if (words.contains('govt') || words.contains('ids') || words.contains('id')) {
+    return MkItemType.idDoc;
+  }
+  if (words.contains('api') ||
+      words.contains('ssh') ||
+      words.contains('key') ||
+      words.contains('keys')) {
+    return MkItemType.apiKey;
+  }
+  if (words.contains('note') || words.contains('notes')) {
+    return MkItemType.note;
+  }
+  return null;
+}
+
+/// A 0–100 security score for one entry, shown as the ring of the
+/// detail panel (the second Gemini reference pairs it with the 2FA
+/// card: "94% · Strong Security"). The recipe is deliberately simple
+/// and fully on-device: a strong password carries most of the weight,
+/// a live 2FA secret most of the rest, and recovery details the last
+/// few points.
+int mkSecurityScore(KdbxEntry entry) {
+  var score = 0;
+  final password = mkGet(entry, KdbxKeyCommon.PASSWORD);
+  if (password.isNotEmpty) {
+    score += mkPasswordIsStrong(password)
+        ? 60
+        : mkPasswordIsWeak(password)
+        ? 15
+        : 40;
+  }
+  if (mkOtpSecret(entry).isNotEmpty) {
+    score += 30;
+  }
+  if (mkGet(entry, MkKeys.recoveryEmail).isNotEmpty ||
+      mkGet(entry, MkKeys.recoveryPhone).isNotEmpty) {
+    score += 5;
+  }
+  if (mkGet(entry, MkKeys.recoveryCodes).isNotEmpty) {
+    score += 5;
+  }
+  return score.clamp(0, 100);
+}
+
+/// The one word verdict of [mkSecurityScore]: Strong, Fair or Weak.
+String mkSecurityLabel(int score) => score >= 75
+    ? 'Strong'
+    : score >= 45
+    ? 'Fair'
+    : 'Weak';
+
 String mkGet(KdbxEntry entry, KdbxKey key) =>
     entry.getString(key)?.getText() ?? '';
 
@@ -253,7 +326,9 @@ DateTime? mkParseExpiry(String raw) {
   if (iso != null) {
     return iso;
   }
-  var match = RegExp(r'^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})$').firstMatch(value);
+  var match = RegExp(
+    r'^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})$',
+  ).firstMatch(value);
   if (match != null) {
     var year = int.parse(match.group(3)!);
     if (year < 100) {
@@ -280,8 +355,18 @@ DateTime? mkParseExpiry(String raw) {
     return DateTime(year, month + 1, 0);
   }
   const months = {
-    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
-    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+    'jan': 1,
+    'feb': 2,
+    'mar': 3,
+    'apr': 4,
+    'may': 5,
+    'jun': 6,
+    'jul': 7,
+    'aug': 8,
+    'sep': 9,
+    'oct': 10,
+    'nov': 11,
+    'dec': 12,
   };
   match = RegExp(
     r'^(?:(\d{1,2})\s+)?([a-zA-Z]{3,9})\.?\s+(\d{4})$',
@@ -337,15 +422,20 @@ class MkExpiry {
 
   int get daysLeft {
     final now = DateTime.now();
-    return DateTime(date.year, date.month, date.day)
-        .difference(DateTime(now.year, now.month, now.day))
-        .inDays;
+    return DateTime(
+      date.year,
+      date.month,
+      date.day,
+    ).difference(DateTime(now.year, now.month, now.day)).inDays;
   }
 }
 
 /// All expiry dates in [entries] which are already past or fall within the
 /// next [withinDays] days, soonest first.
-List<MkExpiry> mkExpiryWatch(Iterable<KdbxEntry> entries, {int withinDays = 90}) {
+List<MkExpiry> mkExpiryWatch(
+  Iterable<KdbxEntry> entries, {
+  int withinDays = 90,
+}) {
   final result = <MkExpiry>[];
   for (final entry in entries) {
     final type = mkTypeOf(entry);

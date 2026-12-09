@@ -11,6 +11,7 @@ import 'package:logging/logging.dart';
 import 'package:otp/otp.dart' as otp_lib;
 import 'package:percent_indicator/circular_percent_indicator.dart';
 import 'package:string_literal_finder_annotations/string_literal_finder_annotations.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 final _logger = Logger('mk_vault_widgets');
 
@@ -219,7 +220,7 @@ class _MkFieldRowState extends State<MkFieldRow> {
         decoration: BoxDecoration(
           color: _hovered ? MkColors.hoverWash : Colors.transparent,
           borderRadius: BorderRadius.circular(MkRadius.element),
-          border: const Border(
+          border: Border(
             bottom: BorderSide(color: MkColors.borderSubtle),
           ),
         ),
@@ -232,7 +233,7 @@ class _MkFieldRowState extends State<MkFieldRow> {
                 const SizedBox(width: 6),
                 Text(
                   field.label,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: MkColors.textMuted,
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -295,18 +296,39 @@ class _MkFieldRowState extends State<MkFieldRow> {
   }
 }
 
-/// The live OTP row of the detail panel: current code, a countdown ring
-/// for the seconds left in the period, and a one tap copy button.
-class MkOtpRow extends StatefulWidget {
-  const MkOtpRow({super.key, required this.entry});
-
-  final KdbxEntry entry;
-
-  @override
-  State<MkOtpRow> createState() => _MkOtpRowState();
+/// Opens [value] in the system browser, adding https:// when the
+/// stored website has no scheme.
+Future<void> mkOpenUrl(BuildContext context, String value) async {
+  final url = value.contains('://') ? value : 'https://$value';
+  final uri = Uri.tryParse(url);
+  if (uri == null) {
+    return;
+  }
+  await launchUrl(uri, mode: LaunchMode.externalApplication);
 }
 
-class _MkOtpRowState extends State<MkOtpRow> {
+/// The live OTP heart of the detail panel and the grid cards: parses
+/// the entry's TOTP secret, regenerates the code every second and
+/// hands code, seconds left and period to [builder]. Renders nothing
+/// but an empty box while no usable secret is stored — builders get
+/// an empty code and can show their own "not set" state.
+class MkOtpCode extends StatefulWidget {
+  const MkOtpCode({super.key, required this.entry, required this.builder});
+
+  final KdbxEntry entry;
+  final Widget Function(
+    BuildContext context,
+    String code,
+    int secondsLeft,
+    int period,
+  )
+  builder;
+
+  @override
+  State<MkOtpCode> createState() => _MkOtpCodeState();
+}
+
+class _MkOtpCodeState extends State<MkOtpCode> {
   Timer? _timer;
   String _code = '';
   int _secondsLeft = 0;
@@ -377,84 +399,396 @@ class _MkOtpRowState extends State<MkOtpRow> {
   }
 
   @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, _code, _secondsLeft, _period);
+}
+
+/// Groups a six digit code the way both references print it: 482 910.
+String mkGroupOtpCode(String code) =>
+    code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : code;
+
+/// The security score card of the detail panel (second Gemini
+/// reference): a gold ring with the entry's score and its one word
+/// verdict. Weak scores answer in the danger colour instead.
+class MkSecurityRing extends StatelessWidget {
+  const MkSecurityRing({super.key, required this.entry});
+
+  final KdbxEntry entry;
+
+  @override
   Widget build(BuildContext context) {
-    final grouped = _code.length == 6
-        ? '${_code.substring(0, 3)} ${_code.substring(3)}'
-        : _code;
+    final score = mkSecurityScore(entry);
+    final label = mkSecurityLabel(score);
+    final color = score >= 45 ? MkColors.gold : MkColors.danger;
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 7, 4, 9),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: MkColors.borderSubtle)),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      decoration: BoxDecoration(
+        color: MkColors.card,
+        borderRadius: BorderRadius.circular(MkRadius.container),
+        border: Border.all(color: MkColors.cardBorder),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const Row(
-            children: [
-              Icon(Icons.apps, size: 15, color: MkColors.textMuted),
-              SizedBox(width: 6),
-              Text(
-                'OTP / 2FA',
-                style: TextStyle(
-                  color: MkColors.textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.4,
-                ),
+          CircularPercentIndicator(
+            radius: 36,
+            lineWidth: 5,
+            percent: score / 100,
+            backgroundColor: MkColors.cardBorder,
+            progressColor: color,
+            center: Text(
+              '$score%',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: MkColors.textPrimary,
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 3),
-          Row(
-            children: [
-              Text(
-                _code.isEmpty ? 'Not set' : grouped,
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 2,
-                  color: _code.isEmpty
-                      ? MkColors.textMuted
-                      : MkColors.textPrimary,
-                ),
-              ),
-              const SizedBox(width: 12),
-              if (_code.isNotEmpty) ...[
-                CircularPercentIndicator(
-                  radius: 12,
-                  lineWidth: 3,
-                  percent: _period == 0 ? 0 : _secondsLeft / _period,
-                  backgroundColor: MkColors.cardBorder,
-                  progressColor: MkColors.gold,
-                  center: Text(
-                    '$_secondsLeft',
-                    style: const TextStyle(
-                      fontSize: 9,
-                      color: MkColors.textMuted,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                const Text(
-                  's',
-                  style: TextStyle(color: MkColors.textMuted, fontSize: 11),
-                ),
-                const Spacer(),
-                IconButton(
-                  icon: const Icon(Icons.copy_outlined, size: 17),
-                  tooltip: 'Copy code',
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(
-                    minWidth: 30,
-                    minHeight: 30,
-                  ),
-                  onPressed: () => MkClipboard.copy(context, _code, 'OTP code'),
-                ),
-              ],
-            ],
+          const SizedBox(height: 10),
+          Text(
+            '$label Security',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
           ),
         ],
       ),
     );
   }
+}
+
+/// The 2FA card paired with the security ring (second Gemini
+/// reference, with the first reference's countdown ring): the live
+/// code in gold, a countdown ring with the seconds, a remaining-time
+/// bar, and a copy button. Without a stored secret it says so and
+/// points at the edit form.
+class MkOtpCard extends StatelessWidget {
+  const MkOtpCard({super.key, required this.entry});
+
+  final KdbxEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 8, 14),
+      decoration: BoxDecoration(
+        color: MkColors.card,
+        borderRadius: BorderRadius.circular(MkRadius.container),
+        border: Border.all(color: MkColors.cardBorder),
+      ),
+      child: MkOtpCode(
+        entry: entry,
+        builder: (context, code, secondsLeft, period) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    '2FA CODE',
+                    style: TextStyle(
+                      color: MkColors.textMuted,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.3,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (code.isNotEmpty)
+                    IconButton(
+                      icon: const Icon(Icons.copy_outlined, size: 17),
+                      tooltip: 'Copy code',
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 30,
+                        minHeight: 30,
+                      ),
+                      onPressed: () =>
+                          MkClipboard.copy(context, code, 'OTP code'),
+                    ),
+                ],
+              ),
+              if (code.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Not set',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: MkColors.textMuted,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Add the 2FA secret in the edit form and the '
+                        'live code appears here.',
+                        style: TextStyle(
+                          color: MkColors.textMuted,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        mkGroupOtpCode(code),
+                        style: TextStyle(
+                          fontSize: 25,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 2,
+                          color: MkColors.gold,
+                        ),
+                      ),
+                    ),
+                    CircularPercentIndicator(
+                      radius: 15,
+                      lineWidth: 3,
+                      percent: period == 0 ? 0 : secondsLeft / period,
+                      backgroundColor: MkColors.cardBorder,
+                      progressColor: MkColors.gold,
+                      center: Text(
+                        '$secondsLeft',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          color: MkColors.textMuted,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(MkRadius.full),
+                        child: LinearProgressIndicator(
+                          value: period == 0 ? 0 : secondsLeft / period,
+                          minHeight: 5,
+                          backgroundColor: MkColors.cardBorder,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            MkColors.gold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '${secondsLeft}s remaining',
+                        style: TextStyle(
+                          color: MkColors.textMuted,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// The security zone at the top of the detail body: the score ring
+/// and the 2FA card side by side, as the second Gemini reference
+/// pairs them. Entries with neither a password nor a 2FA secret get
+/// no zone at all.
+class MkSecurityZone extends StatelessWidget {
+  const MkSecurityZone({super.key, required this.entry});
+
+  final KdbxEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasOtp = mkOtpSecret(entry).isNotEmpty;
+    final hasPassword = mkGet(entry, KdbxKeyCommon.PASSWORD).isNotEmpty;
+    if (!hasOtp && !hasPassword) {
+      return const SizedBox.shrink();
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: MkSecurityRing(entry: entry)),
+        if (hasOtp) ...[
+          const SizedBox(width: 12),
+          Expanded(child: MkOtpCard(entry: entry)),
+        ],
+      ],
+    );
+  }
+}
+
+/// One quick-action chip of a grid card (second Gemini reference):
+/// Copy Username, Copy Password, Open, the live 2FA chip — a small
+/// pill with a glyph and a short label.
+class MkQuickChip extends StatelessWidget {
+  const MkQuickChip({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: MkColors.panelLight,
+      borderRadius: BorderRadius.circular(MkRadius.full),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(MkRadius.full),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(MkRadius.full),
+            border: Border.all(color: MkColors.cardBorder),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: MkColors.gold),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: MkColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The live 2FA chip of a grid card: "2FA: 482 910", tap to copy.
+class MkOtpChip extends StatelessWidget {
+  const MkOtpChip({super.key, required this.entry});
+
+  final KdbxEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    return MkOtpCode(
+      entry: entry,
+      builder: (context, code, secondsLeft, period) {
+        if (code.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return MkQuickChip(
+          icon: Icons.bolt_outlined,
+          label: '2FA: ${mkGroupOtpCode(code)}',
+          onTap: () => MkClipboard.copy(context, code, 'OTP code'),
+        );
+      },
+    );
+  }
+}
+
+/// A box with a dashed rounded border — the "Add New Account" card of
+/// the grid and the "Add one more account" bar of the service panel
+/// in both references. Flutter has no dashed border, so the dashes
+/// are painted.
+class MkDashedBox extends StatelessWidget {
+  const MkDashedBox({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.background,
+    this.radius = MkRadius.container,
+    this.borderColor,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final Color? background;
+  final double radius;
+  final Color? borderColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final box = CustomPaint(
+      painter: _DashedRRectPainter(
+        color: borderColor ?? MkColors.gold,
+        radius: radius,
+      ),
+      child: child,
+    );
+    if (onTap == null) {
+      return box;
+    }
+    return Material(
+      color: background ?? Colors.transparent,
+      borderRadius: BorderRadius.circular(radius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(radius),
+        child: box,
+      ),
+    );
+  }
+}
+
+class _DashedRRectPainter extends CustomPainter {
+  const _DashedRRectPainter({required this.color, required this.radius});
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          Offset.zero & size,
+          Radius.circular(radius),
+        ),
+      );
+    final dashed = Path();
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      const dash = 6.0;
+      const gap = 4.0;
+      while (distance < metric.length) {
+        final end = distance + dash > metric.length
+            ? metric.length
+            : distance + dash;
+        dashed.addPath(metric.extractPath(distance, end), Offset.zero);
+        distance += dash + gap;
+      }
+    }
+    canvas.drawPath(dashed, paint);
+  }
+
+  @override
+  bool shouldRepaint(_DashedRRectPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }

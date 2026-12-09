@@ -166,8 +166,12 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The unlock screen follows the same stored Light / Dark choice
+    // as the vault (app preferences, default Dark).
+    final appData = context.watch<AppData>();
+    final light = appData.theme == AppDataTheme.light;
     return Theme(
-      data: mkVaultTheme(),
+      data: mkVaultThemeFor(light: light),
       child: Scaffold(
         backgroundColor: MkColors.background,
         body: Center(
@@ -213,7 +217,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                           ? 'Create a new vault or open an existing one'
                           : 'Enter your master password to unlock',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: MkColors.textMuted,
                         fontSize: 13,
                       ),
@@ -245,7 +249,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                         Text(
                           _source!.displayName,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: MkColors.textMuted,
                             fontSize: 11.5,
                           ),
@@ -274,7 +278,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                         Text(
                           _error!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: MkColors.danger,
                             fontSize: 12,
                           ),

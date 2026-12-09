@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io' as io;
 
+import 'package:authpass/bloc/app_data.dart';
 import 'package:authpass/bloc/kdbx_bloc.dart';
 import 'package:authpass/ui/screens/about.dart';
+import 'package:authpass/ui/screens/password_generator.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_fields.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_theme.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_unlock_screen.dart';
@@ -317,9 +319,34 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     if (_files.isEmpty) {
       return;
     }
+    // The Add Item popup adapts to where it was opened from (Mahesh,
+    // Dec 8, 2026): inside a category it pre-selects that category and
+    // the type the category implies (Social → login, Banking → bank
+    // card, IDs & Govt Records → ID fields), and the edit form that
+    // follows shows exactly that type's fields. From a type view it
+    // takes that type. Anywhere else the generic chooser opens.
+    KdbxGroup? contextGroup;
+    MkItemType? contextType;
+    if (_view == _MkView.group && _group != null) {
+      contextGroup = _group;
+      contextType = mkTypeForCategoryName(_group!.name.get());
+    } else if (_view == _MkView.type && _type != null) {
+      contextType = _type;
+    } else if (_categoryFilter != null) {
+      contextType = mkTypeForCategoryName(_categoryFilter);
+      for (final group in _categories) {
+        if (group.name.get() == _categoryFilter) {
+          contextGroup = group;
+          break;
+        }
+      }
+    }
     final choice = await showDialog<_AddChoice>(
       context: context,
-      builder: (context) => const _AddItemDialog(),
+      builder: (context) => _AddItemDialog(
+        lockedType: contextType,
+        lockedGroup: contextGroup,
+      ),
     );
     if (choice == null || !mounted) {
       return;
@@ -410,8 +437,12 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The Light / Dark choice lives in the app preferences (AppData),
+    // never in the vault file; no stored choice means Dark.
+    final appData = context.watch<AppData>();
+    final light = appData.theme == AppDataTheme.light;
     return Theme(
-      data: mkVaultTheme(),
+      data: mkVaultThemeFor(light: light),
       child: Scaffold(
         body: StreamBuilder<OpenedKdbxFiles>(
           stream: _bloc.openedFilesChanged,
@@ -438,7 +469,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               onKeyEvent: (node, event) {
                 if (event is KeyDownEvent &&
                     HardwareKeyboard.instance.isControlPressed &&
-                    event.logicalKey == LogicalKeyboardKey.keyF) {
+                    (event.logicalKey == LogicalKeyboardKey.keyF ||
+                        event.logicalKey == LogicalKeyboardKey.keyK)) {
                   _searchFocus.requestFocus();
                   return KeyEventResult.handled;
                 }
@@ -446,6 +478,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               },
               child: Column(
                 children: [
+                  _topBar(),
                   Expanded(
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -456,7 +489,11 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                           Expanded(child: _securityView())
                         else if (_view == _MkView.backup)
                           Expanded(child: _backupView())
-                        else ...[
+                        else if (_grid) ...[
+                          Expanded(child: _listPane()),
+                          const VerticalDivider(width: 1),
+                          SizedBox(width: 440, child: _detailArea()),
+                        ] else ...[
                           SizedBox(width: 438, child: _listPane()),
                           const VerticalDivider(width: 1),
                           Expanded(child: _detailArea()),
@@ -519,6 +556,238 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     );
   }
 
+  // --------------------------------------------------------------- top bar
+
+  /// The slim top bar across the whole window (Mahesh, Dec 8, 2026,
+  /// and the composition of the second Gemini reference): the current
+  /// view and its count on the left, the search centred and wide in
+  /// the middle, and on the right the Password Generator and the
+  /// auto-lock pill. The list pane's own toolbar keeps only the
+  /// category dropdown and Add Item.
+  Widget _topBar() {
+    final count = _rowsFor(_visibleEntries).length;
+    return Container(
+      height: 56,
+      decoration: BoxDecoration(
+        color: MkColors.panel,
+        border: Border(bottom: BorderSide(color: MkColors.borderSubtle)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _viewTitle,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  count == 1 ? '1 item' : '$count items',
+                  style: TextStyle(
+                    color: MkColors.textMuted,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: TextField(
+                  controller: _searchController,
+                  focusNode: _searchFocus,
+                  decoration: InputDecoration(
+                    hintText: 'Search vault',
+                    prefixIcon: const Icon(Icons.search, size: 19),
+                    suffixIcon: Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: MkColors.panelLight,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: MkColors.cardBorder),
+                        ),
+                        child: Text(
+                          'Ctrl K',
+                          style: TextStyle(
+                            color: MkColors.textMuted,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    suffixIconConstraints: const BoxConstraints(
+                      minWidth: 0,
+                      minHeight: 0,
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  onPressed: _openPasswordGenerator,
+                  icon: const Icon(Icons.password, size: 18),
+                  label: const Text('Password Generator'),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: MkColors.panelLight,
+                    borderRadius: BorderRadius.circular(MkRadius.full),
+                    border: Border.all(color: MkColors.cardBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.schedule,
+                        size: 14,
+                        color: MkColors.textMuted,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Auto-lock: 5 min',
+                        style: TextStyle(
+                          color: MkColors.textMuted,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openPasswordGenerator() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => Theme(
+          data: mkVaultThemeFor(light: MkColors.isLight),
+          child: const PasswordGeneratorScreen(
+            finishButton: FinishButtonStyle.done,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Stores the Light / Dark choice in the app preferences (AppData).
+  /// The vault file is never touched for this.
+  void _setTheme(bool light) {
+    context.read<AppDataBloc>().update(
+      (builder, data) =>
+          builder.theme = light ? AppDataTheme.light : AppDataTheme.dark,
+    );
+  }
+
+  /// The Light / Dark segmented toggle pinned in the sidebar, above
+  /// the Actions button — the visible theme switch Mahesh asked for.
+  Widget _themeToggle() {
+    final light = MkColors.isLight;
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: MkColors.panelLight,
+        borderRadius: BorderRadius.circular(MkRadius.element),
+        border: Border.all(color: MkColors.cardBorder),
+      ),
+      child: Row(
+        children: [
+          _themeSegment(
+            icon: Icons.dark_mode_outlined,
+            label: 'Dark',
+            selected: !light,
+            onTap: () => _setTheme(false),
+          ),
+          _themeSegment(
+            icon: Icons.light_mode_outlined,
+            label: 'Light',
+            selected: light,
+            onTap: () => _setTheme(true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _themeSegment({
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(MkRadius.inner),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(MkRadius.inner),
+          child: AnimatedContainer(
+            duration: MkMotion.fast,
+            curve: MkMotion.standard,
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            decoration: BoxDecoration(
+              color: selected ? MkColors.selected : Colors.transparent,
+              borderRadius: BorderRadius.circular(MkRadius.inner),
+              border: Border.all(
+                color: selected ? MkColors.selectedBorder : Colors.transparent,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 15,
+                  color: selected ? MkColors.gold : MkColors.textMuted,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? MkColors.textPrimary : MkColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // ---------------------------------------------------------- actions menu
 
   /// The Actions menu button, pinned full-width at the bottom of the
@@ -538,8 +807,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
       color: MkColors.panelLight,
       tooltip: 'Actions',
       onSelected: _onActionSelected,
-      itemBuilder: (context) => const [
-        PopupMenuItem(
+      itemBuilder: (context) => [
+        const PopupMenuItem(
           value: 'settings',
           child: Row(
             children: [
@@ -550,6 +819,25 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           ),
         ),
         PopupMenuItem(
+          value: 'theme',
+          child: Row(
+            children: [
+              Icon(
+                MkColors.isLight
+                    ? Icons.dark_mode_outlined
+                    : Icons.light_mode_outlined,
+                size: 18,
+              ),
+              const SizedBox(width: 12),
+              Text(
+                MkColors.isLight
+                    ? 'Switch to Dark theme'
+                    : 'Switch to Light theme',
+              ),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
           value: 'security',
           child: Row(
             children: [
@@ -599,7 +887,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           borderRadius: BorderRadius.circular(MkRadius.element),
           border: Border.all(color: MkColors.cardBorder),
         ),
-        child: const Row(
+        child: Row(
           children: [
             Icon(Icons.more_horiz, size: 18, color: MkColors.gold),
             SizedBox(width: 7),
@@ -624,11 +912,13 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
         Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (context) => Theme(
-              data: mkVaultTheme(),
+              data: mkVaultThemeFor(light: MkColors.isLight),
               child: PreferencesScreen(),
             ),
           ),
         );
+      case 'theme':
+        _setTheme(!MkColors.isLight);
       case 'security':
         _select(_MkView.security);
       case 'backup':
@@ -674,7 +964,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Column(
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
@@ -732,7 +1022,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                   selected: _view == _MkView.recent,
                   onTap: () => _select(_MkView.recent),
                 ),
-                const Padding(
+                Padding(
                   padding: EdgeInsets.fromLTRB(8, 16, 8, 6),
                   child: Text(
                     'CATEGORIES',
@@ -755,7 +1045,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 InkWell(
                   onTap: _addCategory,
                   borderRadius: BorderRadius.circular(MkRadius.element),
-                  child: const Padding(
+                  child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                     child: Row(
                       children: [
@@ -809,7 +1099,11 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: _themeToggle(),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             child: _actionsButton(),
           ),
         ],
@@ -850,9 +1144,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               color: selected ? MkColors.selected : Colors.transparent,
               borderRadius: BorderRadius.circular(MkRadius.element),
               border: Border.all(
-                color: selected
-                    ? MkColors.selectedBorder
-                    : Colors.transparent,
+                color: selected ? MkColors.selectedBorder : Colors.transparent,
               ),
             ),
             child: Row(
@@ -877,7 +1169,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 if (count != null)
                   Text(
                     '$count',
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: MkColors.textMuted,
                       fontSize: 11.5,
                     ),
@@ -907,18 +1199,6 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
             child: Row(
               children: [
-                Expanded(
-                  child: TextField(
-                    controller: _searchController,
-                    focusNode: _searchFocus,
-                    decoration: const InputDecoration(
-                      hintText: 'Search in vault (Ctrl + F)',
-                      prefixIcon: Icon(Icons.search),
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                ),
-                const SizedBox(width: 12),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
@@ -976,17 +1256,10 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
             child: Row(
               children: [
-                Text(
-                  '$_viewTitle (${rows.length})',
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
                 const Spacer(),
                 Text(
                   'Sort: ${_sortByName ? 'Name' : 'Updated'}',
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: MkColors.textMuted,
                     fontSize: 11.5,
                   ),
@@ -1012,17 +1285,18 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 ? _listEmptyState()
                 : _grid
                 ? GridView.builder(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 2,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                          childAspectRatio: 1.55,
+                          crossAxisSpacing: 16,
+                          mainAxisSpacing: 16,
+                          childAspectRatio: 1.8,
                         ),
-                    itemCount: rows.length,
-                    itemBuilder: (context, index) =>
-                        _rowCard(rows[index], compact: true),
+                    itemCount: rows.length + 1,
+                    itemBuilder: (context, index) => index == rows.length
+                        ? _addGridCard()
+                        : _gridCard(rows[index]),
                   )
                 : ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -1069,7 +1343,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           ),
           if (!isTrash) ...[
             const SizedBox(height: 6),
-            const Text(
+            Text(
               'Add the first item to this view.',
               style: TextStyle(color: MkColors.textMuted, fontSize: 12.5),
             ),
@@ -1113,9 +1387,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               color: selected ? MkColors.selected : MkColors.card,
               borderRadius: BorderRadius.circular(MkRadius.container),
               border: Border.all(
-                color: selected
-                    ? MkColors.selectedBorder
-                    : MkColors.cardBorder,
+                color: selected ? MkColors.selectedBorder : MkColors.cardBorder,
               ),
             ),
             child: Row(
@@ -1139,7 +1411,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                       const SizedBox(height: 4),
                       Text(
                         subtitle,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: MkColors.textMuted,
                           fontSize: 11.5,
                         ),
@@ -1219,6 +1491,212 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     );
   }
 
+  /// The grid card of the second Gemini reference: brand tile and
+  /// favourite star on top, title and subtitle, the small gold
+  /// strength meter of the first reference, and a row of quick-action
+  /// chips (Copy Username / Copy Password / the live 2FA chip /
+  /// Open). The selected card is gold tinted and says so.
+  Widget _gridCard(_MkRow row) {
+    final entry = row.isService ? row.group!.primary : row.entry!;
+    final selected = row.isService
+        ? (_selected != null && row.group!.contains(_selected!))
+        : _selected == entry;
+    final title = row.isService ? row.group!.name : (entry.label ?? 'Untitled');
+    final username = mkGet(entry, KdbxKeyCommon.USER_NAME);
+    final password = mkGet(entry, KdbxKeyCommon.PASSWORD);
+    final url = mkGet(entry, KdbxKeyCommon.URL);
+    final hasOtp = mkOtpSecret(entry).isNotEmpty;
+    final subtitle = row.isService
+        ? '${row.group!.accounts.length} accounts  •  ${row.group!.category}'
+        : username.isNotEmpty
+        ? username
+        : mkCategoryOf(entry);
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(MkRadius.container),
+      child: InkWell(
+        onTap: () => setState(() => _selected = entry),
+        borderRadius: BorderRadius.circular(MkRadius.container),
+        child: AnimatedContainer(
+          duration: MkMotion.fast,
+          curve: MkMotion.standard,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: selected ? MkColors.selected : MkColors.card,
+            borderRadius: BorderRadius.circular(MkRadius.container),
+            border: Border.all(
+              color: selected ? MkColors.selectedBorder : MkColors.cardBorder,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  MkBrandTile(entry: entry, size: 46),
+                  const Spacer(),
+                  if (!row.isService)
+                    IconButton(
+                      icon: Icon(
+                        mkIsFavorite(entry) ? Icons.star : Icons.star_border,
+                        color: mkIsFavorite(entry)
+                            ? MkColors.gold
+                            : MkColors.textMuted,
+                        size: 20,
+                      ),
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(
+                        minWidth: 30,
+                        minHeight: 30,
+                      ),
+                      onPressed: () async {
+                        mkSetFavorite(entry, !mkIsFavorite(entry));
+                        setState(() {});
+                        await _saveAll();
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(color: MkColors.textMuted, fontSize: 12),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (password.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                _strengthMeter(password),
+              ],
+              const Spacer(),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (username.isNotEmpty)
+                    MkQuickChip(
+                      icon: Icons.copy_outlined,
+                      label:
+                          mkTypeOf(entry) == MkItemType.login &&
+                              username.contains('@')
+                          ? 'Copy Email'
+                          : 'Copy Username',
+                      onTap: () =>
+                          MkClipboard.copy(context, username, 'Username'),
+                    ),
+                  if (password.isNotEmpty)
+                    MkQuickChip(
+                      icon: Icons.key_outlined,
+                      label: 'Copy Password',
+                      onTap: () =>
+                          MkClipboard.copy(context, password, 'Password'),
+                    ),
+                  if (hasOtp) MkOtpChip(entry: entry),
+                  if (url.isNotEmpty)
+                    MkQuickChip(
+                      icon: Icons.open_in_new,
+                      label: 'Open',
+                      onTap: () => mkOpenUrl(context, url),
+                    ),
+                  if (selected)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.circle,
+                            size: 8,
+                            color: MkColors.gold,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Selected',
+                            style: TextStyle(
+                              color: MkColors.gold,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The small gold strength meter of the first Gemini reference's
+  /// list cards: a short track, filled by the password's strength.
+  Widget _strengthMeter(String password) {
+    final fraction = mkPasswordIsStrong(password)
+        ? 1.0
+        : mkPasswordIsWeak(password)
+        ? 0.25
+        : 0.55;
+    return Container(
+      width: 44,
+      height: 4,
+      decoration: BoxDecoration(
+        color: MkColors.cardBorder,
+        borderRadius: BorderRadius.circular(MkRadius.full),
+      ),
+      child: FractionallySizedBox(
+        alignment: Alignment.centerLeft,
+        widthFactor: fraction,
+        child: Container(
+          decoration: BoxDecoration(
+            color: MkColors.gold,
+            borderRadius: BorderRadius.circular(MkRadius.full),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The dashed "Add New Account" card that closes the grid (second
+  /// Gemini reference).
+  Widget _addGridCard() {
+    return MkDashedBox(
+      onTap: _addItem,
+      child: Center(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.add, size: 19, color: MkColors.gold),
+            const SizedBox(width: 8),
+            Text(
+              'Add New Account',
+              style: TextStyle(
+                color: MkColors.gold,
+                fontWeight: FontWeight.w700,
+                fontSize: 13.5,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _emptyDetail() {
     return Container(
       color: MkColors.panel,
@@ -1246,7 +1724,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               'Select an item to see its details.',
               style: TextStyle(color: MkColors.textMuted, fontSize: 13),
             ),
@@ -1283,7 +1761,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Password health and everything that is about to expire. '
             'All checks run on this device only.',
             style: TextStyle(color: MkColors.textMuted),
@@ -1319,7 +1797,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           ),
           const SizedBox(height: 10),
           if (expiring.isEmpty)
-            const Text(
+            Text(
               'Nothing expires in the next 90 days.',
               style: TextStyle(color: MkColors.textMuted),
             )
@@ -1361,8 +1839,9 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     String label,
     String value,
     IconData icon, {
-    Color color = MkColors.textPrimary,
+    Color? color,
   }) {
+    final statColor = color ?? MkColors.textPrimary;
     return Expanded(
       child: Card(
         margin: const EdgeInsets.only(right: 12),
@@ -1374,10 +1853,10 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
+                  color: statColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(MkRadius.element),
                 ),
-                child: Icon(icon, color: color, size: 21),
+                child: Icon(icon, color: statColor, size: 21),
               ),
               const SizedBox(height: 10),
               Text(
@@ -1385,13 +1864,13 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                 style: TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.w700,
-                  color: color,
+                  color: statColor,
                 ),
               ),
               const SizedBox(height: 4),
               Text(
                 label,
-                style: const TextStyle(color: MkColors.textMuted),
+                style: TextStyle(color: MkColors.textMuted),
               ),
             ],
           ),
@@ -1413,7 +1892,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Every time the vault is saved, a copy of the encrypted vault '
             'file is kept next to it. The last 10 copies are kept.',
             style: TextStyle(color: MkColors.textMuted),
@@ -1460,7 +1939,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           children: [
             Row(
               children: [
-                const Icon(Icons.folder_outlined, color: MkColors.gold),
+                Icon(Icons.folder_outlined, color: MkColors.gold),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -1483,7 +1962,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             const SizedBox(height: 8),
             Text(
               'Backups: ${dir.path}',
-              style: const TextStyle(
+              style: TextStyle(
                 color: MkColors.textMuted,
                 fontSize: 11.5,
               ),
@@ -1494,7 +1973,7 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               builder: (context, snapshot) {
                 final backups = snapshot.data ?? const <io.File>[];
                 if (backups.isEmpty) {
-                  return const Text(
+                  return Text(
                     'No backups yet. Save the vault once and the first '
                     'copy appears here.',
                     style: TextStyle(color: MkColors.textMuted),
@@ -1609,40 +2088,40 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     final dirty = _files.any((f) => f.isDirty);
     return Container(
       height: 36,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: MkColors.panel,
         border: Border(top: BorderSide(color: MkColors.borderSubtle)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [
-          const Icon(Icons.lock_outline, size: 15, color: MkColors.textMuted),
+          Icon(Icons.lock_outline, size: 15, color: MkColors.textMuted),
           const SizedBox(width: 7),
-          const Text(
+          Text(
             'Vault encrypted (AES-256)',
             style: TextStyle(color: MkColors.textMuted, fontSize: 11.5),
           ),
           _statusDivider(),
-          const Icon(Icons.wifi_off, size: 15, color: MkColors.textMuted),
+          Icon(Icons.wifi_off, size: 15, color: MkColors.textMuted),
           const SizedBox(width: 7),
-          const Text(
+          Text(
             'Offline',
             style: TextStyle(color: MkColors.textMuted, fontSize: 11.5),
           ),
           _statusDivider(),
-          const Icon(
+          Icon(
             Icons.schedule,
             size: 15,
             color: MkColors.textMuted,
           ),
           const SizedBox(width: 7),
-          const Text(
+          Text(
             'Auto-lock in 5 min',
             style: TextStyle(color: MkColors.textMuted, fontSize: 11.5),
           ),
           const Spacer(),
           if (dirty)
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(right: 10),
               child: Text(
                 'Unsaved changes',
@@ -1654,10 +2133,25 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             icon: const Icon(Icons.save_outlined, size: 16),
             label: const Text('Save'),
           ),
-          TextButton.icon(
-            onPressed: _lock,
-            icon: const Icon(Icons.exit_to_app, size: 16),
-            label: const Text('Lock'),
+          const SizedBox(width: 4),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: MkColors.goldGradient,
+              borderRadius: BorderRadius.circular(MkRadius.inner),
+            ),
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF1A1408),
+                minimumSize: const Size(0, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed: _lock,
+              icon: const Icon(Icons.lock_outline, size: 15),
+              label: const Text(
+                'Lock Vault',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
           ),
         ],
       ),
@@ -1681,17 +2175,34 @@ class _AddChoice {
 }
 
 /// First step of Add Item: pick the item type, a title and the category.
+///
+/// When the add was started from inside a category or a type view,
+/// [lockedType] and [lockedGroup] carry that context: the dialog then
+/// shows the one type and category it will use instead of the full
+/// generic chooser, and the edit form that follows shows exactly that
+/// type's fields (Social → login fields, Banking → card fields,
+/// IDs & Govt Records → ID fields).
 class _AddItemDialog extends StatefulWidget {
-  const _AddItemDialog();
+  const _AddItemDialog({this.lockedType, this.lockedGroup});
+
+  final MkItemType? lockedType;
+  final KdbxGroup? lockedGroup;
 
   @override
   State<_AddItemDialog> createState() => _AddItemDialogState();
 }
 
 class _AddItemDialogState extends State<_AddItemDialog> {
-  MkItemType _type = MkItemType.login;
+  late MkItemType _type;
   final TextEditingController _title = TextEditingController();
   KdbxGroup? _group;
+
+  @override
+  void initState() {
+    super.initState();
+    _type = widget.lockedType ?? MkItemType.login;
+    _group = widget.lockedGroup;
+  }
 
   @override
   void dispose() {
@@ -1704,6 +2215,7 @@ class _AddItemDialogState extends State<_AddItemDialog> {
     final bloc = context.read<KdbxBloc>();
     final file = bloc.openedFilesKdbx.first;
     final groups = file.body.rootGroup.getAllGroups();
+    final locked = widget.lockedType != null;
     return AlertDialog(
       title: const Text('Add Item'),
       content: SizedBox(
@@ -1712,19 +2224,56 @@ class _AddItemDialogState extends State<_AddItemDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final type in MkItemType.values)
-                  ChoiceChip(
-                    label: Text(type.label),
-                    avatar: Icon(type.icon, size: 16),
-                    selected: _type == type,
-                    onSelected: (_) => setState(() => _type = type),
-                  ),
-              ],
-            ),
+            if (locked)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: MkColors.panelLight,
+                  borderRadius: BorderRadius.circular(MkRadius.element),
+                  border: Border.all(color: MkColors.cardBorder),
+                ),
+                child: Row(
+                  children: [
+                    Icon(_type.icon, size: 20, color: MkColors.gold),
+                    const SizedBox(width: 10),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _type.label,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          widget.lockedGroup != null
+                              ? 'in ${widget.lockedGroup!.name.get() ?? 'category'}'
+                              : 'top level',
+                          style: TextStyle(
+                            color: MkColors.textMuted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              )
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final type in MkItemType.values)
+                    ChoiceChip(
+                      label: Text(type.label),
+                      avatar: Icon(type.icon, size: 16),
+                      selected: _type == type,
+                      onSelected: (_) => setState(() => _type = type),
+                    ),
+                ],
+              ),
             const SizedBox(height: 16),
             TextField(
               controller: _title,
@@ -1733,30 +2282,32 @@ class _AddItemDialogState extends State<_AddItemDialog> {
                 labelText: 'Title (for example "Gmail — Personal")',
               ),
             ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<KdbxGroup?>(
-              initialValue: _group,
-              decoration: const InputDecoration(labelText: 'Category'),
-              items: [
-                DropdownMenuItem<KdbxGroup?>(
-                  value: null,
-                  child: Text(
-                    '${file.body.rootGroup.name.get() ?? 'Vault'} (top level)',
-                  ),
-                ),
-                for (final group in groups)
-                  if (group != file.recycleBin)
-                    DropdownMenuItem<KdbxGroup?>(
-                      value: group,
-                      child: Text(
-                        group.breadcrumbs
-                            .map((g) => g.name.get() ?? '')
-                            .join(' / '),
-                      ),
+            if (!locked) ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<KdbxGroup?>(
+                initialValue: _group,
+                decoration: const InputDecoration(labelText: 'Category'),
+                items: [
+                  DropdownMenuItem<KdbxGroup?>(
+                    value: null,
+                    child: Text(
+                      '${file.body.rootGroup.name.get() ?? 'Vault'} (top level)',
                     ),
-              ],
-              onChanged: (group) => setState(() => _group = group),
-            ),
+                  ),
+                  for (final group in groups)
+                    if (group != file.recycleBin)
+                      DropdownMenuItem<KdbxGroup?>(
+                        value: group,
+                        child: Text(
+                          group.breadcrumbs
+                              .map((g) => g.name.get() ?? '')
+                              .join(' / '),
+                        ),
+                      ),
+                ],
+                onChanged: (group) => setState(() => _group = group),
+              ),
+            ],
           ],
         ),
       ),
