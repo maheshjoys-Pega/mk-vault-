@@ -485,19 +485,21 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
                       children: [
                         _sidebar(),
                         const VerticalDivider(width: 1),
-                        if (_view == _MkView.security)
-                          Expanded(child: _securityView())
-                        else if (_view == _MkView.backup)
-                          Expanded(child: _backupView())
-                        else if (_grid) ...[
-                          Expanded(child: _listPane()),
-                          const VerticalDivider(width: 1),
-                          SizedBox(width: 440, child: _detailArea()),
-                        ] else ...[
-                          SizedBox(width: 438, child: _listPane()),
-                          const VerticalDivider(width: 1),
-                          Expanded(child: _detailArea()),
-                        ],
+                        Expanded(
+                          // Switching views crossfades on the
+                          // moderate band instead of snapping: the
+                          // panes, Security Center and Backup read
+                          // as pages of one app.
+                          child: AnimatedSwitcher(
+                            duration: MkMotion.effective(
+                              context,
+                              MkMotion.moderate,
+                            ),
+                            switchInCurve: MkMotion.enter,
+                            switchOutCurve: MkMotion.exit,
+                            child: _viewBody(),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -511,13 +513,77 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
     );
   }
 
-  /// The detail area: the service panel when the selection belongs
-  /// to a service (grouped accounts, or a lone account of a known
-  /// service), the single item panel otherwise.
+  /// The content right of the sidebar for the current view, keyed
+  /// so the switcher in [build] can crossfade between views: the
+  /// item panes (list or grid arrangement), the Security Center,
+  /// or Backup & Restore. The list and grid arrangements carry
+  /// different keys as well, so toggling between them crossfades
+  /// instead of snapping; a selection change inside one view
+  /// keeps its key and never animates here.
+  Widget _viewBody() {
+    if (_view == _MkView.security) {
+      return KeyedSubtree(
+        key: const ValueKey('mk-view-security'),
+        child: _securityView(),
+      );
+    }
+    if (_view == _MkView.backup) {
+      return KeyedSubtree(
+        key: const ValueKey('mk-view-backup'),
+        child: _backupView(),
+      );
+    }
+    return Row(
+      key: ValueKey(_grid ? 'mk-view-grid' : 'mk-view-list'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_grid) ...[
+          Expanded(child: _listPane()),
+          const VerticalDivider(width: 1),
+          SizedBox(width: 440, child: _detailArea()),
+        ] else ...[
+          SizedBox(width: 438, child: _listPane()),
+          const VerticalDivider(width: 1),
+          Expanded(child: _detailArea()),
+        ],
+      ],
+    );
+  }
+
+  /// The detail area with its panel swap: the outgoing panel fades
+  /// out while the incoming one fades in over a small rise, on the
+  /// moderate band, instead of the two snapping past each other.
   Widget _detailArea() {
+    return AnimatedSwitcher(
+      duration: MkMotion.effective(context, MkMotion.moderate),
+      switchInCurve: MkMotion.enter,
+      switchOutCurve: MkMotion.exit,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, 0.02),
+            end: Offset.zero,
+          ).animate(animation),
+          child: child,
+        ),
+      ),
+      child: _detailPanel(),
+    );
+  }
+
+  /// The detail panel itself: the service panel when the selection
+  /// belongs to a service (grouped accounts, or a lone account of a
+  /// known service), the single item panel otherwise. Every branch
+  /// carries a key, which the switcher above needs to tell the
+  /// panels apart.
+  Widget _detailPanel() {
     final selected = _selected;
     if (selected == null) {
-      return _emptyDetail();
+      return KeyedSubtree(
+        key: const ValueKey('mk-detail-empty'),
+        child: _emptyDetail(),
+      );
     }
     Future<void> onChanged() async {
       if (_selected != null &&
@@ -1281,28 +1347,47 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
             ),
           ),
           Expanded(
-            child: rows.isEmpty
-                ? _listEmptyState()
-                : _grid
-                ? GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          crossAxisSpacing: 16,
-                          mainAxisSpacing: 16,
-                          childAspectRatio: 1.8,
-                        ),
-                    itemCount: rows.length + 1,
-                    itemBuilder: (context, index) => index == rows.length
-                        ? _addGridCard()
-                        : _gridCard(rows[index]),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                    itemCount: rows.length,
-                    itemBuilder: (context, index) => _rowCard(rows[index]),
-                  ),
+            // The three shapes of the pane crossfade into each
+            // other on the moderate band; a filter change that
+            // keeps the same shape keeps the same key too, so the
+            // list itself never animates while it is only sorting.
+            child: AnimatedSwitcher(
+              duration: MkMotion.effective(context, MkMotion.moderate),
+              switchInCurve: MkMotion.enter,
+              switchOutCurve: MkMotion.exit,
+              child: rows.isEmpty
+                  ? KeyedSubtree(
+                      key: const ValueKey('mk-list-empty'),
+                      child: _listEmptyState(),
+                    )
+                  : _grid
+                  ? KeyedSubtree(
+                      key: const ValueKey('mk-list-grid'),
+                      child: GridView.builder(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 2,
+                              crossAxisSpacing: 16,
+                              mainAxisSpacing: 16,
+                              childAspectRatio: 1.8,
+                            ),
+                        itemCount: rows.length + 1,
+                        itemBuilder: (context, index) => index == rows.length
+                            ? _addGridCard()
+                            : _gridCard(rows[index]),
+                      ),
+                    )
+                  : KeyedSubtree(
+                      key: const ValueKey('mk-list-rows'),
+                      child: ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                        itemCount: rows.length,
+                        itemBuilder: (context, index) =>
+                            _rowCard(rows[index]),
+                      ),
+                    ),
+            ),
           ),
         ],
       ),
@@ -1319,12 +1404,13 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
   Widget _listEmptyState() {
     final isTrash = _view == _MkView.trash;
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 56,
-            height: 56,
+      child: MkEntrance(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 56,
+              height: 56,
             decoration: BoxDecoration(
               color: MkColors.panelLight,
               borderRadius: BorderRadius.circular(MkRadius.container),
@@ -1354,7 +1440,8 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
               label: const Text('Add Item'),
             ),
           ],
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -2015,7 +2102,10 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           'Anything saved after that backup was taken will be lost.',
         ),
         actions: [
+          // Focus starts on the safe action, never on the
+          // destructive one, so an absent-minded Enter is harmless.
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.of(context).pop(false),
             child: const Text('Cancel'),
           ),
@@ -2047,7 +2137,10 @@ class _MkVaultScreenState extends State<MkVaultScreen> {
           'the encrypted vault file.',
         ),
         actions: [
+          // Focus starts on the safe action, never on the risky
+          // one, so an absent-minded Enter is harmless.
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.of(context).pop(false),
             child: const Text('Cancel'),
           ),

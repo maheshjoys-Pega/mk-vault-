@@ -288,12 +288,42 @@ class MkShadows {
   static List<BoxShadow> get high => MkColors.palette.shadowHigh;
 }
 
-/// Astryx motion tokens: micro-interactions run on the fast band
-/// (--duration-fast, 175 ms) with the standard easing curve
-/// (--ease-standard, cubic-bezier(0.24, 1, 0.4, 1)).
+/// Motion tokens. Two bands meet here: Astryx's fast band
+/// (--duration-fast, 175 ms) with its standard easing curve
+/// (--ease-standard, cubic-bezier(0.24, 1, 0.4, 1)), which the state
+/// washes run on, and the wider duration and easing scale of the
+/// 1.1.7 motion system: instant 50, quick 150, normal 200,
+/// moderate 300, deliberate 400, with enter, exit, move and spring
+/// easings for arrivals, departures, repositioning and small pops.
+/// Nothing in the UI runs longer than 600 ms.
+///
+/// Spatial motion honours the operating system's reduced motion
+/// setting: [effective] collapses a duration to zero when the OS
+/// asks for reduced motion, so entrances and swaps land on their
+/// final state at once. Colour transitions are not spatial and
+/// keep running.
 class MkMotion {
+  static const Duration instant = Duration(milliseconds: 50);
+  static const Duration quick = Duration(milliseconds: 150);
   static const Duration fast = Duration(milliseconds: 175);
+  static const Duration normal = Duration(milliseconds: 200);
+  static const Duration moderate = Duration(milliseconds: 300);
+  static const Duration deliberate = Duration(milliseconds: 400);
+
   static const Curve standard = Cubic(0.24, 1, 0.4, 1);
+  static const Curve enter = Cubic(0, 0, 0.2, 1);
+  static const Curve exit = Cubic(0.4, 0, 1, 1);
+  static const Curve move = Cubic(0.4, 0, 0.2, 1);
+  static const Curve spring = Cubic(0.34, 1.56, 0.64, 1);
+
+  /// Whether the OS asks for reduced motion in [context].
+  static bool reducedMotion(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context);
+
+  /// [duration] as it should run in [context]: zero when the OS
+  /// asks for reduced motion, so the change lands at once.
+  static Duration effective(BuildContext context, Duration duration) =>
+      reducedMotion(context) ? Duration.zero : duration;
 }
 
 const TextStyle _mkFontStyle = TextStyle(
@@ -445,9 +475,41 @@ ThemeData mkVaultTheme() {
     // the smaller type does not sit inside bulky containers.
     visualDensity: VisualDensity.compact,
     scrollbarTheme: ScrollbarThemeData(
-      thumbColor: WidgetStateProperty.all(MkColors.cardBorder),
+      // The thumb takes the emphasised border tone, not the card
+      // border, so it keeps visible contrast against the canvas in
+      // both themes (a scrollbar nobody can see is a hidden control).
+      thumbColor: WidgetStateProperty.all(MkColors.borderEmphasized),
       radius: const Radius.circular(MkRadius.full),
       thickness: WidgetStateProperty.all(6),
+    ),
+    // Route changes run the Material fade-forwards transition on
+    // Windows: the new screen fades in over a small rise, the old
+    // one fades out, on the motion scale (300 in, 200 out).
+    pageTransitionsTheme: PageTransitionsTheme(
+      builders: <TargetPlatform, PageTransitionsBuilder>{
+        TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+      },
+    ),
+    // Text selection and the caret follow the gold accent in both
+    // themes, so editing a field reads as one system with the rest.
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: MkColors.gold,
+      selectionColor: MkColors.gold.withValues(alpha: light ? 0.25 : 0.35),
+      selectionHandleColor: MkColors.gold,
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: MkColors.gold,
+      linearTrackColor: MkColors.cardBorder,
+      circularTrackColor: MkColors.cardBorder,
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected)
+            ? MkColors.gold
+            : Colors.transparent,
+      ),
+      checkColor: WidgetStateProperty.all(MkColors.onGold),
+      side: BorderSide(color: MkColors.borderControl),
     ),
     // Cards are container surfaces: container radius, flat (Astryx
     // resting surfaces carry a border, not a shadow).

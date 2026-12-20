@@ -50,6 +50,81 @@ class MkClipboard {
   }
 }
 
+/// The one entrance of the MK screens: [child] fades in while it
+/// rises a few pixels, once, when it first mounts. Used by the
+/// unlock screen and the empty states, the places that appear as a
+/// whole rather than change in place. Only opacity and transform
+/// move, so the animation stays on the compositor. When the OS
+/// asks for reduced motion the child simply starts at its final
+/// state. [delay] staggers a group of entrances.
+class MkEntrance extends StatefulWidget {
+  const MkEntrance({super.key, required this.child, this.delay = Duration.zero});
+
+  final Widget child;
+  final Duration delay;
+
+  @override
+  State<MkEntrance> createState() => _MkEntranceState();
+}
+
+class _MkEntranceState extends State<MkEntrance>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: MkMotion.moderate,
+  );
+  late final Animation<double> _curve = CurvedAnimation(
+    parent: _controller,
+    curve: MkMotion.enter,
+  );
+  Timer? _delayTimer;
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) {
+      return;
+    }
+    _started = true;
+    if (MkMotion.reducedMotion(context)) {
+      _controller.value = 1;
+      return;
+    }
+    if (widget.delay == Duration.zero) {
+      _controller.forward();
+    } else {
+      _delayTimer = Timer(widget.delay, () {
+        if (mounted) {
+          _controller.forward();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _delayTimer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _curve,
+      child: widget.child,
+      builder: (context, child) {
+        final t = _curve.value;
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(offset: Offset(0, 10 * (1 - t)), child: child),
+        );
+      },
+    );
+  }
+}
+
 /// Brand colours for well known services, matched against the item title
 /// and its website. Anything unknown falls back to a letter tile.
 @NonNls
@@ -434,6 +509,9 @@ class MkSecurityRing extends StatelessWidget {
             radius: 36,
             lineWidth: 5,
             percent: score / 100,
+            animation: true,
+            animationDuration: 700,
+            curve: Curves.easeOutCubic,
             backgroundColor: MkColors.cardBorder,
             progressColor: color,
             center: Text(
@@ -577,13 +655,22 @@ class MkOtpCard extends StatelessWidget {
                     children: [
                       ClipRRect(
                         borderRadius: BorderRadius.circular(MkRadius.full),
-                        child: LinearProgressIndicator(
-                          value: period == 0 ? 0 : secondsLeft / period,
-                          minHeight: 5,
-                          backgroundColor: MkColors.cardBorder,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            MkColors.gold,
+                        child: TweenAnimationBuilder<double>(
+                          tween: Tween<double>(
+                            begin: period == 0 ? 0 : secondsLeft / period,
+                            end: period == 0 ? 0 : secondsLeft / period,
                           ),
+                          duration: const Duration(milliseconds: 950),
+                          curve: Curves.linear,
+                          builder: (context, value, child) =>
+                              LinearProgressIndicator(
+                                value: value,
+                                minHeight: 5,
+                                backgroundColor: MkColors.cardBorder,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  MkColors.gold,
+                                ),
+                              ),
                         ),
                       ),
                       const SizedBox(height: 6),

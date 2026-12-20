@@ -235,7 +235,10 @@ Future<void> mkMoveToTrash(
         'You can restore it from there in KeePassXC or the full editor.',
       ),
       actions: [
+        // Focus starts on the safe action, never on the
+        // destructive one, so an absent-minded Enter is harmless.
         TextButton(
+          autofocus: true,
           onPressed: () => Navigator.of(context).pop(false),
           child: const Text('Cancel'),
         ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:authpass/bloc/app_data.dart';
 import 'package:authpass/bloc/deps.dart';
@@ -8,6 +9,7 @@ import 'package:authpass/bloc/kdbx_bloc.dart';
 import 'package:authpass/ui/screens/create_file.dart';
 import 'package:authpass/ui/screens/main_app_scaffold.dart';
 import 'package:authpass/ui/screens/mk_vault/mk_theme.dart';
+import 'package:authpass/ui/screens/mk_vault/mk_vault_widgets.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
@@ -38,8 +40,16 @@ class MkUnlockScreen extends StatefulWidget {
   State<MkUnlockScreen> createState() => _MkUnlockScreenState();
 }
 
-class _MkUnlockScreenState extends State<MkUnlockScreen> {
+class _MkUnlockScreenState extends State<MkUnlockScreen>
+    with SingleTickerProviderStateMixin {
   final TextEditingController _password = TextEditingController();
+
+  /// The wrong password shake: three decaying horizontal cycles
+  /// over 320 ms, the error pattern of the motion system.
+  late final AnimationController _shake = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 320),
+  );
   FileSource? _source;
   List<FileSource> _recentSources = const [];
   String? _error;
@@ -79,6 +89,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
   @override
   void dispose() {
     _password.dispose();
+    _shake.dispose();
     super.dispose();
   }
 
@@ -126,6 +137,9 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
           _busy = false;
           _error = 'Incorrect master password. Please try again.';
         });
+        if (!MkMotion.reducedMotion(context)) {
+          _shake.forward(from: 0);
+        }
       }
     } on FileAlreadyOpenException catch (e, stackTrace) {
       _logger.fine('File already open.', e, stackTrace);
@@ -180,8 +194,9 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
               constraints: const BoxConstraints(maxWidth: 380),
               child: Padding(
                 padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+                child: MkEntrance(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Center(
@@ -255,23 +270,36 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                           ),
                         ),
                       const SizedBox(height: 12),
-                      TextField(
-                        controller: _password,
-                        obscureText: _obscure,
-                        autofocus: true,
-                        decoration: InputDecoration(
-                          hintText: 'Master password',
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscure
-                                  ? Icons.visibility_outlined
-                                  : Icons.visibility_off_outlined,
+                      AnimatedBuilder(
+                        animation: _shake,
+                        builder: (context, child) {
+                          final t = _shake.value;
+                          final dx = t == 0 || t == 1
+                              ? 0.0
+                              : math.sin(t * math.pi * 3) * 5 * (1 - t);
+                          return Transform.translate(
+                            offset: Offset(dx, 0),
+                            child: child,
+                          );
+                        },
+                        child: TextField(
+                          controller: _password,
+                          obscureText: _obscure,
+                          autofocus: true,
+                          decoration: InputDecoration(
+                            hintText: 'Master password',
+                            suffixIcon: IconButton(
+                              icon: Icon(
+                                _obscure
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
+                              ),
+                              onPressed: () =>
+                                  setState(() => _obscure = !_obscure),
                             ),
-                            onPressed: () =>
-                                setState(() => _obscure = !_obscure),
                           ),
+                          onSubmitted: (_) => _unlock(),
                         ),
-                        onSubmitted: (_) => _unlock(),
                       ),
                       if (_error != null) ...[
                         const SizedBox(height: 8),
@@ -317,6 +345,7 @@ class _MkUnlockScreenState extends State<MkUnlockScreen> {
                       ),
                     ],
                   ],
+                  ),
                 ),
               ),
             ),
