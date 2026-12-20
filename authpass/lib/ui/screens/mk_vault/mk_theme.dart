@@ -15,7 +15,8 @@ import 'package:flutter/material.dart';
 /// * Light: warm off-white canvas (#F4F1EA), white panels, soft warm
 ///   shadows, dark text (#211C11), gold kept as the brand accent
 ///   (gold-gradient buttons, gold-tinted selection) in the deeper
-///   shades that stay legible on white (#A87F24 / #C39A35).
+///   shades that stay legible on white (darkened again in 1.1.8
+///   until every text tone clears WCAG AA on light surfaces).
 ///
 /// Typeface (Mahesh, Dec 8, 2026): Meta's Astryx design system names
 /// Optimistic as its typeface; Optimistic is proprietary and not
@@ -161,6 +162,13 @@ class MkPalette {
 
   /// The approved Clean Light Premium proof: warm off-white canvas,
   /// white panels, soft warm shadows, deeper gold for legibility.
+  /// The 1.1.8 contrast pass darkened the light text tones until
+  /// every one of them clears WCAG AA on all four light surfaces
+  /// (4.5:1 for text, 3:1 for control edges): gold A87F24 to 856319,
+  /// goldLight C39A35 to 8F6B18, success 5E9153 to 43703A, the
+  /// selection edge C39A35 to 8F6B18 and the control border B6AD97
+  /// to 9A8F74. Gold stays the accent for actions, focus and
+  /// selection; it is simply deep enough to read as text now.
   static const MkPalette light = MkPalette(
     brightness: Brightness.light,
     background: Color(0xFFF4F1EA),
@@ -169,20 +177,20 @@ class MkPalette {
     card: Color(0xFFFFFFFF),
     cardBorder: Color(0xFFE7E1D2),
     selected: Color(0xFFFAF1DA),
-    selectedBorder: Color(0xFFC39A35),
-    gold: Color(0xFFA87F24),
-    goldLight: Color(0xFFC39A35),
-    goldDark: Color(0xFF8F6B18),
+    selectedBorder: Color(0xFF8F6B18),
+    gold: Color(0xFF856319),
+    goldLight: Color(0xFF8F6B18),
+    goldDark: Color(0xFF6E5311),
     textPrimary: Color(0xFF211C11),
     textMuted: Color(0xFF6F6753),
     danger: Color(0xFFC93A26),
-    success: Color(0xFF5E9153),
+    success: Color(0xFF43703A),
     borderSubtle: Color(0x1A211C11),
     borderEmphasized: Color(0xFFD9CFB4),
-    borderControl: Color(0xFFB6AD97),
+    borderControl: Color(0xFF9A8F74),
     hoverWash: Color(0x0A211C11),
     pressedWash: Color(0x14211C11),
-    focusWash: Color(0x40A87F24),
+    focusWash: Color(0x40856319),
     goldGradient: LinearGradient(
       colors: [Color(0xFFEECF77), Color(0xFFC39A35), Color(0xFFBF942F)],
       begin: Alignment.topLeft,

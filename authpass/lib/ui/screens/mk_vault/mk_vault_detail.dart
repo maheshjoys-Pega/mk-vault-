@@ -72,54 +72,187 @@ bool _isRecoveryKey(KdbxKey key) =>
     key == MkKeys.recoveryPhone ||
     key == MkKeys.recoveryCodes;
 
-/// The main field rows of one entry, shared by the single item panel
-/// and by every account section of the service panel: the type's
-/// fields in order, minus the recovery trio (they live in their own
-/// section — see [mkEntryRecoveryWidgets]). After the password comes
-/// the strength line of the second Gemini reference: the verdict in
-/// its colour and the last updated date. The live 2FA code is not a
-/// row any more; it sits in the security zone's 2FA card
-/// (see MkSecurityZone).
-List<Widget> mkEntryMainFieldWidgets(
+/// Inserts the hairline between the rows of a group card, indented
+/// to the value column (card edge + row padding + icon tile + gap),
+/// so the eye reads one column of values down the card.
+List<Widget> _divided(List<Widget> rows) => [
+  for (var i = 0; i < rows.length; i++) ...[
+    if (i > 0) const Divider(height: 1, indent: 66, endIndent: 20),
+    rows[i],
+  ],
+];
+
+/// Stacks group cards with the section gap between them (the
+/// service panel's account sections hold several cards in one zone).
+List<Widget> _spacedCards(List<Widget> cards) => [
+  for (var i = 0; i < cards.length; i++) ...[
+    if (i > 0) const SizedBox(height: 14),
+    cards[i],
+  ],
+];
+
+/// One group card of the detail form (1.1.8): a small gold section
+/// header inside a rounded panel card, then the group's rows with
+/// hairlines between them. Credentials, Details and Recovery all
+/// share this shell, so the form reads as a few calm groups instead
+/// of one long settings list.
+class _MkGroupCard extends StatelessWidget {
+  const _MkGroupCard({
+    required this.icon,
+    required this.title,
+    required this.children,
+  });
+
+  final IconData icon;
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: MkColors.card,
+        borderRadius: BorderRadius.circular(MkRadius.container),
+        border: Border.all(color: MkColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 2),
+            child: Row(
+              children: [
+                Icon(icon, size: 14, color: MkColors.gold),
+                const SizedBox(width: 7),
+                Text(
+                  title.toUpperCase(),
+                  style: TextStyle(
+                    color: MkColors.gold,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 10.5,
+                    letterSpacing: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ..._divided(children),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+}
+
+/// The grouped field cards of one entry, shared by the single item
+/// panel and by every account section of the service panel. A login
+/// splits into Credentials (username, password and its strength
+/// meter) and Details (website, notes); the other types keep their
+/// fields in one main card with the notes in a card of their own.
+/// The recovery trio never appears here; it lives in the Recovery
+/// card (see [MkRecoveryCard]). Empty fields arrive as quiet add
+/// rows that open the edit form, so no card is a wall of "Not set".
+List<Widget> mkEntryFieldCards(
   BuildContext context,
   KdbxEntry entry,
   VoidCallback onChanged,
 ) {
   final type = mkTypeOf(entry);
-  final children = <Widget>[];
-  for (final field in mkFieldsFor(type)) {
-    if (_isRecoveryKey(field.key)) {
-      continue;
-    }
+  final all = mkFieldsFor(
+    type,
+  ).where((field) => !_isRecoveryKey(field.key)).toList();
+  final notes = all.where((field) => field.key == MkKeys.notes).toList();
+  final rest = all.where((field) => field.key != MkKeys.notes).toList();
+
+  Widget rowFor(MkField field) {
     final value = mkGet(entry, field.key);
-    children.add(
-      MkFieldRow(
-        field: field,
-        value: value,
-        trailing: field.key == KdbxKeyCommon.URL && value.isNotEmpty
-            ? IconButton(
-                icon: const Icon(Icons.open_in_new, size: 17),
-                tooltip: 'Open website',
-                padding: const EdgeInsets.all(4),
-                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                onPressed: () => mkOpenUrl(context, value),
-              )
-            : null,
-      ),
+    final row = MkFieldRow(
+      field: field,
+      value: value,
+      onAdd: () => mkEditEntry(context, entry, onChanged),
+      trailing: field.key == KdbxKeyCommon.URL && value.isNotEmpty
+          ? IconButton(
+              icon: const Icon(Icons.open_in_new, size: 17),
+              tooltip: 'Open website',
+              padding: const EdgeInsets.all(4),
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              onPressed: () => mkOpenUrl(context, value),
+            )
+          : null,
     );
     if (field.key == KdbxKeyCommon.PASSWORD) {
-      final line = _passwordStrengthLine(entry);
-      if (line != null) {
-        children.add(line);
+      final meter = _passwordStrengthMeter(entry);
+      if (meter != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [row, meter],
+        );
       }
     }
+    return row;
   }
-  return children;
+
+  List<Widget> rowsOf(List<MkField> group) => [for (final f in group) rowFor(f)];
+
+  if (type == MkItemType.login) {
+    final credentials = rest
+        .where(
+          (field) =>
+              field.key == KdbxKeyCommon.USER_NAME ||
+              field.key == KdbxKeyCommon.PASSWORD,
+        )
+        .toList();
+    final details = [
+      ...rest.where(
+        (field) =>
+            field.key != KdbxKeyCommon.USER_NAME &&
+            field.key != KdbxKeyCommon.PASSWORD,
+      ),
+      ...notes,
+    ];
+    return [
+      _MkGroupCard(
+        icon: Icons.lock_outline,
+        title: 'Credentials',
+        children: rowsOf(credentials),
+      ),
+      if (details.isNotEmpty)
+        _MkGroupCard(
+          icon: Icons.language,
+          title: 'Details',
+          children: rowsOf(details),
+        ),
+    ];
+  }
+
+  final mainTitle = switch (type) {
+    MkItemType.card => 'Card Details',
+    MkItemType.idDoc => 'Document Details',
+    MkItemType.apiKey => 'Key Details',
+    MkItemType.note => 'Notes',
+    MkItemType.login => 'Details',
+  };
+  final mainFields = type == MkItemType.note ? notes : rest;
+  return [
+    _MkGroupCard(
+      icon: type.icon,
+      title: mainTitle,
+      children: rowsOf(mainFields),
+    ),
+    if (type != MkItemType.note && notes.isNotEmpty)
+      _MkGroupCard(
+        icon: Icons.note_outlined,
+        title: 'Notes',
+        children: rowsOf(notes),
+      ),
+  ];
 }
 
-/// The strength line under a password row: a check or warning glyph,
-/// the verdict in its colour, and the last updated date.
-Widget? _passwordStrengthLine(KdbxEntry entry) {
+/// The strength meter under a password row: three segments that
+/// fill with the verdict colour, the verdict word, and the last
+/// updated date. Part of the password block, so no hairline ever
+/// separates it from the password it describes.
+Widget? _passwordStrengthMeter(KdbxEntry entry) {
   final password = mkGet(entry, KdbxKeyCommon.PASSWORD);
   if (password.isEmpty) {
     return null;
@@ -136,20 +269,24 @@ Widget? _passwordStrengthLine(KdbxEntry entry) {
       : weak
       ? MkColors.danger
       : MkColors.gold;
+  final filled = strong ? 3 : (weak ? 1 : 2);
   final updated = entry.times.lastModificationTime.get();
-  return Container(
-    padding: const EdgeInsets.fromLTRB(8, 1, 4, 9),
-    decoration: BoxDecoration(
-      border: Border(bottom: BorderSide(color: MkColors.borderSubtle)),
-    ),
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(66, 0, 20, 12),
     child: Row(
       children: [
-        Icon(
-          strong ? Icons.check_circle_outline : Icons.warning_amber_outlined,
-          size: 13,
-          color: color,
-        ),
-        const SizedBox(width: 6),
+        for (var i = 0; i < 3; i++) ...[
+          if (i > 0) const SizedBox(width: 4),
+          Container(
+            width: 26,
+            height: 4,
+            decoration: BoxDecoration(
+              color: i < filled ? color : MkColors.cardBorder,
+              borderRadius: BorderRadius.circular(MkRadius.full),
+            ),
+          ),
+        ],
+        const SizedBox(width: 10),
         Text(
           label,
           style: TextStyle(
@@ -169,37 +306,38 @@ Widget? _passwordStrengthLine(KdbxEntry entry) {
 }
 
 /// The recovery rows of a login (email, phone, codes) for the
-/// Recovery & Vault Details section. An empty email or phone offers
-/// the second Gemini reference's "+ Add", which opens the edit form.
-List<Widget> mkEntryRecoveryWidgets(
+/// Recovery card. Empty fields are add rows that open the edit
+/// form, like everywhere else in the 1.1.8 form.
+List<Widget> _recoveryRows(
   BuildContext context,
   KdbxEntry entry,
   VoidCallback onChanged,
 ) {
-  final children = <Widget>[];
+  final rows = <Widget>[];
   for (final field in mkFieldsFor(mkTypeOf(entry))) {
     if (!_isRecoveryKey(field.key)) {
       continue;
     }
     final value = mkGet(entry, field.key);
     if (field.key == MkKeys.recoveryCodes) {
-      children.add(_RecoveryCodesRow(entry: entry, codes: _splitCodes(value)));
+      rows.add(
+        _RecoveryCodesRow(
+          entry: entry,
+          codes: _splitCodes(value),
+          onAdd: () => mkEditEntry(context, entry, onChanged),
+        ),
+      );
     } else {
-      children.add(
+      rows.add(
         MkFieldRow(
           field: field,
           value: value,
-          trailing: value.isEmpty
-              ? TextButton(
-                  onPressed: () => mkEditEntry(context, entry, onChanged),
-                  child: const Text('+ Add'),
-                )
-              : null,
+          onAdd: () => mkEditEntry(context, entry, onChanged),
         ),
       );
     }
   }
-  return children;
+  return rows;
 }
 
 List<String> _splitCodes(String value) => value
@@ -424,26 +562,12 @@ bool _hasSecurityZone(KdbxEntry entry) =>
     mkGet(entry, KdbxKeyCommon.PASSWORD).isNotEmpty ||
     mkOtpSecret(entry).isNotEmpty;
 
-/// The card shell of the detail body: one rounded panel card with a
-/// hairline edge, holding a group of field rows.
-Widget _fieldsCard(List<Widget> rows) {
-  return Container(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-    decoration: BoxDecoration(
-      color: MkColors.card,
-      borderRadius: BorderRadius.circular(MkRadius.container),
-      border: Border.all(color: MkColors.cardBorder),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: rows,
-    ),
-  );
-}
-
-/// The collapsible Recovery & Vault Details card of the single item
-/// panel (first Gemini reference): a chevron header over the recovery
-/// rows, expanded by default.
+/// The collapsible Recovery card of the detail form: a header row
+/// with the shield tile, the title and a chevron, over the recovery
+/// rows. Expanded by default; the collapse runs on the motion
+/// scale and honours reduced motion. One card language with the
+/// Credentials and Details cards, header inside the card instead
+/// of a floating label above it.
 class MkRecoveryCard extends StatefulWidget {
   const MkRecoveryCard({
     super.key,
@@ -463,6 +587,7 @@ class _MkRecoveryCardState extends State<MkRecoveryCard> {
 
   @override
   Widget build(BuildContext context) {
+    final duration = MkMotion.effective(context, MkMotion.fast);
     return Container(
       decoration: BoxDecoration(
         color: MkColors.card,
@@ -476,41 +601,59 @@ class _MkRecoveryCardState extends State<MkRecoveryCard> {
             onTap: () => setState(() => _expanded = !_expanded),
             borderRadius: BorderRadius.circular(MkRadius.container),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
               child: Row(
                 children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: MkColors.panelLight,
+                      borderRadius: BorderRadius.circular(MkRadius.inner),
+                      border: Border.all(color: MkColors.borderSubtle),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.shield_outlined,
+                      size: 17,
+                      color: MkColors.gold,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'Recovery Information',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
                   AnimatedRotation(
                     turns: _expanded ? 0.5 : 0,
-                    duration: MkMotion.fast,
+                    duration: duration,
                     curve: MkMotion.standard,
                     child: Icon(
                       Icons.keyboard_arrow_down,
-                      size: 19,
+                      size: 20,
                       color: MkColors.textMuted,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Recovery & Vault Details',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                   ),
                 ],
               ),
             ),
           ),
           AnimatedSize(
-            duration: MkMotion.fast,
+            duration: duration,
             curve: MkMotion.standard,
             alignment: Alignment.topCenter,
             child: _expanded
                 ? Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                    padding: const EdgeInsets.only(bottom: 8),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: mkEntryRecoveryWidgets(
-                        context,
-                        widget.entry,
-                        widget.onChanged,
+                      children: _divided(
+                        _recoveryRows(context, widget.entry, widget.onChanged),
                       ),
                     ),
                   )
@@ -522,12 +665,13 @@ class _MkRecoveryCardState extends State<MkRecoveryCard> {
   }
 }
 
-/// The right hand detail panel for one item, in the combined layout
-/// of the two Gemini references: a rich header (large brand tile,
-/// title, username, category and type chips, the Security Health
-/// chip), the security zone (score ring + 2FA card), the fields in
-/// panel cards, the collapsible Recovery & Vault Details card, and a
-/// footer with the created / updated line and the edit and delete
+/// The right hand detail panel for one item, in the 1.1.8 form: a
+/// composed header block (large brand tile, title, username,
+/// category and type chips, the Security Health chip) resting on a
+/// hairline, then the security zone and the grouped field cards
+/// (Credentials, Details, Recovery) entering with a short stagger,
+/// the created and updated line as a quiet footer under the last
+/// card, and a slim bottom bar carrying only the edit and delete
 /// actions.
 class MkDetailPanel extends StatelessWidget {
   const MkDetailPanel({
@@ -551,18 +695,30 @@ class MkDetailPanel extends StatelessWidget {
     final username = mkGet(entry, KdbxKeyCommon.USER_NAME);
     final hasZone = _hasSecurityZone(entry);
 
+    final sections = <Widget>[
+      if (hasZone) MkSecurityZone(entry: entry),
+      ...mkEntryFieldCards(context, entry, onChanged),
+      if (type == MkItemType.login)
+        MkRecoveryCard(entry: entry, onChanged: onChanged),
+    ];
+
     return Container(
       color: MkColors.panel,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 16, 4),
+          Container(
+            padding: const EdgeInsets.fromLTRB(24, 22, 16, 18),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: MkColors.borderSubtle),
+              ),
+            ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                MkBrandTile(entry: entry, size: 60),
-                const SizedBox(width: 14),
+                MkBrandTile(entry: entry, size: 64),
+                const SizedBox(width: 16),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -584,7 +740,7 @@ class MkDetailPanel extends StatelessWidget {
                           ),
                         ),
                       ],
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 9),
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
@@ -607,39 +763,42 @@ class MkDetailPanel extends StatelessWidget {
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 14, 24, 16),
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
               children: [
-                if (hasZone) ...[
-                  MkSecurityZone(entry: entry),
-                  const SizedBox(height: 16),
+                for (var i = 0; i < sections.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 20),
+                  MkEntrance(
+                    delay: Duration(milliseconds: 70 * i),
+                    child: sections[i],
+                  ),
                 ],
-                _fieldsCard(mkEntryMainFieldWidgets(context, entry, onChanged)),
-                if (type == MkItemType.login) ...[
-                  const SizedBox(height: 16),
-                  MkRecoveryCard(entry: entry, onChanged: onChanged),
-                ],
+                const SizedBox(height: 20),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.calendar_today_outlined,
+                      size: 13,
+                      color: MkColors.textMuted,
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      'Created ${created != null ? dateFormat.format(created) : '-'}'
+                      '  •  Updated ${updated != null ? dateFormat.format(updated) : '-'}',
+                      style: TextStyle(
+                        color: MkColors.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
           const Divider(height: 1),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Row(
               children: [
-                Icon(
-                  Icons.calendar_today_outlined,
-                  size: 15,
-                  color: MkColors.textMuted,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'Created: ${created != null ? dateFormat.format(created) : '—'}'
-                  '  •  Updated: ${updated != null ? dateFormat.format(updated) : '—'}',
-                  style: TextStyle(
-                    color: MkColors.textMuted,
-                    fontSize: 11.5,
-                  ),
-                ),
                 const Spacer(),
                 IconButton(
                   icon: const Icon(Icons.edit_outlined, size: 19),
@@ -880,25 +1039,23 @@ class _MkServiceDetailPanelState extends State<MkServiceDetailPanel> {
                       children: [
                         if (_hasSecurityZone(account)) ...[
                           MkSecurityZone(entry: account),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 14),
                         ],
-                        ...mkEntryMainFieldWidgets(
-                          context,
-                          account,
-                          widget.onChanged,
-                        ),
-                        if (mkTypeOf(account) == MkItemType.login) ...[
-                          const MkSectionHeader(
-                            icon: Icons.shield_outlined,
-                            title: 'Recovery Information',
-                          ),
-                          ...mkEntryRecoveryWidgets(
+                        ..._spacedCards(
+                          mkEntryFieldCards(
                             context,
                             account,
                             widget.onChanged,
                           ),
+                        ),
+                        if (mkTypeOf(account) == MkItemType.login) ...[
+                          const SizedBox(height: 14),
+                          MkRecoveryCard(
+                            entry: account,
+                            onChanged: widget.onChanged,
+                          ),
                         ],
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 12),
                         Text(
                           'Created:  ${created != null ? dateFormat.format(created) : '—'}'
                           '      Updated:  ${updated != null ? dateFormat.format(updated) : '—'}',
@@ -918,61 +1075,107 @@ class _MkServiceDetailPanelState extends State<MkServiceDetailPanel> {
   }
 }
 
-/// The "View Codes" row for recovery codes: shows how many codes are stored
-/// and opens them in a dialog, instead of ever printing them in the panel.
+/// The recovery codes row, in the same pattern as every other row
+/// of the form: an icon tile, the label over the summary, and the
+/// View Codes action. The codes themselves never print in the
+/// panel; the button opens them in a dialog. Empty, the row is a
+/// quiet add row like any other empty field.
 class _RecoveryCodesRow extends StatelessWidget {
-  const _RecoveryCodesRow({required this.entry, required this.codes});
+  const _RecoveryCodesRow({
+    required this.entry,
+    required this.codes,
+    required this.onAdd,
+  });
 
   final KdbxEntry entry;
   final List<String> codes;
+  final VoidCallback onAdd;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(8, 7, 4, 9),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: MkColors.borderSubtle)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    if (codes.isEmpty) {
+      return InkWell(
+        onTap: onAdd,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Row(
             children: [
-              Icon(Icons.key_outlined, size: 15, color: MkColors.textMuted),
-              SizedBox(width: 6),
-              Text(
-                'Recovery Codes',
-                style: TextStyle(
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: MkColors.panelLight,
+                  borderRadius: BorderRadius.circular(MkRadius.inner),
+                  border: Border.all(color: MkColors.borderSubtle),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.key_outlined,
+                  size: 17,
                   color: MkColors.textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.4,
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 3),
-          Row(
-            children: [
+              const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  codes.isEmpty
-                      ? 'Not set'
-                      : '${codes.length} codes (stored securely)',
+                  'Add Recovery Codes',
                   style: TextStyle(
                     fontSize: 13.5,
-                    color: codes.isEmpty
-                        ? MkColors.textMuted
-                        : MkColors.textPrimary,
+                    fontWeight: FontWeight.w600,
+                    color: MkColors.textMuted,
                   ),
                 ),
               ),
-              if (codes.isNotEmpty)
-                TextButton(
-                  onPressed: () => _showCodes(context),
-                  child: const Text('View Codes'),
-                ),
+              Icon(Icons.add, size: 19, color: MkColors.gold),
             ],
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: MkColors.panelLight,
+              borderRadius: BorderRadius.circular(MkRadius.inner),
+              border: Border.all(color: MkColors.borderSubtle),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.key_outlined,
+              size: 17,
+              color: MkColors.gold,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Recovery Codes',
+                  style: TextStyle(
+                    color: MkColors.textMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${codes.length} codes stored securely',
+                  style: const TextStyle(fontSize: 14, height: 1.35),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: () => _showCodes(context),
+            child: const Text('View Codes'),
           ),
         ],
       ),
@@ -1098,72 +1301,193 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
     Navigator.of(context).pop(true);
   }
 
+  /// The contemporary field chrome of the edit form: a filled,
+  /// subtle surface at the element radius, the strong control edge
+  /// at rest, and a gold edge one step heavier on focus. Shared by
+  /// text fields and dropdowns so the whole form is one system.
+  InputDecoration _decoration(MkField? field, {Widget? suffixIcon}) {
+    OutlineInputBorder border(Color color, {double width = 1}) =>
+        OutlineInputBorder(
+          borderRadius: BorderRadius.circular(MkRadius.element),
+          borderSide: BorderSide(color: color, width: width),
+        );
+    return InputDecoration(
+      prefixIcon: field == null ? null : Icon(field.icon, size: 19),
+      suffixIcon: suffixIcon,
+      filled: true,
+      fillColor: MkColors.panelLight,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      border: border(MkColors.cardBorder),
+      enabledBorder: border(MkColors.borderControl),
+      focusedBorder: border(MkColors.gold, width: 1.5),
+      errorBorder: border(MkColors.danger),
+      focusedErrorBorder: border(MkColors.danger, width: 1.5),
+      hintStyle: TextStyle(color: MkColors.textMuted),
+    );
+  }
+
+  /// A form field with its label above it, the contemporary
+  /// pattern: the label never floats or shrinks away, so the form
+  /// scans top to bottom like the view mode cards it mirrors.
+  Widget _labelled(String label, Widget child) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 7),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+              color: MkColors.textMuted,
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final entry = widget.entry;
-    return AlertDialog(
-      title: Text('${_type.label} — ${entry.label ?? 'New item'}'),
-      content: SizedBox(
-        width: 490,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: _title,
-                decoration: const InputDecoration(labelText: 'Title'),
-                autofocus: true,
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<KdbxGroup>(
-                initialValue: _group,
-                decoration: const InputDecoration(labelText: 'Category'),
-                items: [
-                  for (final group in _allGroups)
-                    DropdownMenuItem(
-                      value: group,
-                      child: Text(_groupLabel(group)),
+    return Dialog(
+      backgroundColor: MkColors.panel,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 540, maxHeight: 680),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: MkColors.panelLight,
+                      borderRadius: BorderRadius.circular(MkRadius.element),
+                      border: Border.all(color: MkColors.borderSubtle),
                     ),
-                ],
-                onChanged: (group) => setState(() => _group = group),
-              ),
-              const SizedBox(height: 8),
-              for (final field in _controllers.keys)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: _fieldEditor(field, _controllers[field]!),
-                ),
-              if (_type == MkItemType.login)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: _fieldEditor(
-                    MkField(
-                      MkKeys.otp,
-                      'OTP / 2FA Secret',
-                      Icons.apps,
-                      protected: true,
-                    ),
-                    _otpController,
+                    alignment: Alignment.center,
+                    child: Icon(_type.icon, size: 20, color: MkColors.gold),
                   ),
-                ),
-              const SizedBox(height: 8),
-              Text(
-                'Tip: the full editor (detail panel menu) can also edit '
-                'attachments, icons and every other field.',
-                style: TextStyle(color: MkColors.textMuted, fontSize: 11),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Edit ${_type.label}',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          entry.label ?? 'New item',
+                          style: TextStyle(
+                            color: MkColors.textMuted,
+                            fontSize: 12,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _labelled(
+                      'Title',
+                      TextField(
+                        controller: _title,
+                        decoration: _decoration(null),
+                        autofocus: true,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    _labelled(
+                      'Category',
+                      DropdownButtonFormField<KdbxGroup>(
+                        initialValue: _group,
+                        decoration: _decoration(null),
+                        items: [
+                          for (final group in _allGroups)
+                            DropdownMenuItem(
+                              value: group,
+                              child: Text(_groupLabel(group)),
+                            ),
+                        ],
+                        onChanged: (group) => setState(() => _group = group),
+                      ),
+                    ),
+                    for (final field in _controllers.keys) ...[
+                      const SizedBox(height: 16),
+                      _labelled(
+                        field.label,
+                        _fieldEditor(field, _controllers[field]!),
+                      ),
+                    ],
+                    if (_type == MkItemType.login) ...[
+                      const SizedBox(height: 16),
+                      _labelled(
+                        'OTP / 2FA Secret',
+                        _fieldEditor(
+                          MkField(
+                            MkKeys.otp,
+                            'OTP / 2FA Secret',
+                            Icons.apps,
+                            protected: true,
+                          ),
+                          _otpController,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Text(
+                      'Tip: the full editor (detail panel menu) can also '
+                      'edit attachments, icons and every other field.',
+                      style: TextStyle(
+                        color: MkColors.textMuted,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              child: Row(
+                children: [
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(onPressed: _save, child: const Text('Save')),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(onPressed: _save, child: const Text('Save')),
-      ],
     );
   }
 
@@ -1172,10 +1496,7 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
       final current = controller.text;
       return DropdownButtonFormField<String>(
         initialValue: mkDocumentTypes.contains(current) ? current : null,
-        decoration: InputDecoration(
-          labelText: field.label,
-          prefixIcon: Icon(field.icon),
-        ),
+        decoration: _decoration(field),
         items: [
           for (final type in mkDocumentTypes)
             DropdownMenuItem(value: type, child: Text(type)),
@@ -1183,15 +1504,24 @@ class _MkEntryEditDialogState extends State<MkEntryEditDialog> {
         onChanged: (value) => controller.text = value ?? '',
       );
     }
-    return _ProtectedTextField(field: field, controller: controller);
+    return _ProtectedTextField(
+      field: field,
+      controller: controller,
+      decoration: _decoration(field),
+    );
   }
 }
 
 class _ProtectedTextField extends StatefulWidget {
-  const _ProtectedTextField({required this.field, required this.controller});
+  const _ProtectedTextField({
+    required this.field,
+    required this.controller,
+    required this.decoration,
+  });
 
   final MkField field;
   final TextEditingController controller;
+  final InputDecoration decoration;
 
   @override
   State<_ProtectedTextField> createState() => _ProtectedTextFieldState();
@@ -1207,9 +1537,7 @@ class _ProtectedTextFieldState extends State<_ProtectedTextField> {
       controller: widget.controller,
       obscureText: field.protected && !_visible,
       maxLines: field.multiline ? 4 : 1,
-      decoration: InputDecoration(
-        labelText: field.label,
-        prefixIcon: Icon(field.icon),
+      decoration: widget.decoration.copyWith(
         suffixIcon: field.protected
             ? IconButton(
                 icon: Icon(

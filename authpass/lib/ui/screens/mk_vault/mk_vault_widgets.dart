@@ -247,25 +247,35 @@ class MkBrandTile extends StatelessWidget {
 double _tileRadius(double size) =>
     size >= 40 ? MkRadius.element : MkRadius.inner;
 
-/// One field of the detail panel, in the layout the leading password
-/// managers converged on (1Password 8, Apple Passwords): the label sits
-/// small and muted above the value, rows are separated by hairlines
-/// instead of boxes inside boxes, and hovering a row washes it with the
-/// state colour while its actions (show, copy) stay visible at the
-/// right end — copy is never hidden behind a menu (the lesson of
-/// Bitwarden's 2026 redesign backlash). Protected values are masked
-/// until the eye is tapped.
+/// One field of the detail panel, in the one row pattern of the
+/// 1.1.8 form: a small icon tile leads, the label sits small and
+/// muted above the value, and the actions (show, copy, open) rest
+/// at the right end — copy is never hidden behind a menu (the
+/// lesson of Bitwarden's 2026 redesign backlash). Rows carry no
+/// border of their own; the group card draws the hairlines between
+/// them. Protected values are masked until the eye is tapped, and
+/// the reveal crossfades. Copying answers with a brief check glyph
+/// where the copy icon sat. An empty field with an [onAdd] renders
+/// as a quiet add row ("Add Recovery Email", a plus at the end)
+/// instead of a grey "Not set", so stored data always dominates
+/// the form visually.
 class MkFieldRow extends StatefulWidget {
   const MkFieldRow({
     super.key,
     required this.field,
     required this.value,
     this.trailing,
+    this.onAdd,
   });
 
   final MkField field;
   final String value;
   final Widget? trailing;
+
+  /// Opens the edit form; when set, an empty field renders as an
+  /// add row and tapping it (or any filled row action) is the way
+  /// in. Filled rows ignore it.
+  final VoidCallback? onAdd;
 
   @override
   State<MkFieldRow> createState() => _MkFieldRowState();
@@ -274,96 +284,174 @@ class MkFieldRow extends StatefulWidget {
 class _MkFieldRowState extends State<MkFieldRow> {
   bool _visible = false;
   bool _hovered = false;
+  bool _copied = false;
+  Timer? _copiedTimer;
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
+  void _copy(BuildContext context) {
+    MkClipboard.copy(context, widget.value, widget.field.label);
+    setState(() => _copied = true);
+    _copiedTimer?.cancel();
+    _copiedTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) {
+        setState(() => _copied = false);
+      }
+    });
+  }
+
+  Widget _iconTile({required bool muted}) {
+    return Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        color: MkColors.panelLight,
+        borderRadius: BorderRadius.circular(MkRadius.inner),
+        border: Border.all(color: MkColors.borderSubtle),
+      ),
+      alignment: Alignment.center,
+      child: Icon(
+        widget.field.icon,
+        size: 17,
+        color: muted ? MkColors.textMuted : MkColors.gold,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final field = widget.field;
     final value = widget.value;
+
+    if (value.isEmpty && widget.onAdd != null) {
+      return InkWell(
+        onTap: widget.onAdd,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Row(
+            children: [
+              _iconTile(muted: true),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Add ${field.label}',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: MkColors.textMuted,
+                  ),
+                ),
+              ),
+              Icon(Icons.add, size: 19, color: MkColors.gold),
+            ],
+          ),
+        ),
+      );
+    }
+
     final masked = field.protected && !_visible;
     final display = value.isEmpty
         ? 'Not set'
         : masked
         ? '•' * 14
         : value;
+    final reduced = MkMotion.reducedMotion(context);
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: AnimatedContainer(
         duration: MkMotion.fast,
         curve: MkMotion.standard,
-        padding: const EdgeInsets.fromLTRB(8, 7, 4, 9),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         decoration: BoxDecoration(
           color: _hovered ? MkColors.hoverWash : Colors.transparent,
           borderRadius: BorderRadius.circular(MkRadius.element),
-          border: Border(
-            bottom: BorderSide(color: MkColors.borderSubtle),
-          ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: [
-            Row(
-              children: [
-                Icon(field.icon, size: 15, color: MkColors.textMuted),
-                const SizedBox(width: 6),
-                Text(
-                  field.label,
-                  style: TextStyle(
-                    color: MkColors.textMuted,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.4,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 3),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    display,
+            _iconTile(muted: false),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    field.label,
                     style: TextStyle(
-                      fontSize: 13.5,
-                      color: value.isEmpty
-                          ? MkColors.textMuted
-                          : MkColors.textPrimary,
+                      color: MkColors.textMuted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.4,
                     ),
-                    maxLines: field.multiline && !masked ? 4 : 1,
-                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  AnimatedSwitcher(
+                    duration: reduced ? Duration.zero : MkMotion.quick,
+                    switchInCurve: MkMotion.enter,
+                    switchOutCurve: MkMotion.exit,
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: child,
+                    ),
+                    child: Align(
+                      key: ValueKey<String>(display),
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        display,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.35,
+                          letterSpacing: masked ? 2 : null,
+                          color: value.isEmpty
+                              ? MkColors.textMuted
+                              : MkColors.textPrimary,
+                        ),
+                        maxLines: field.multiline && !masked ? 4 : 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (field.protected && value.isNotEmpty)
+              IconButton(
+                icon: AnimatedSwitcher(
+                  duration: reduced ? Duration.zero : MkMotion.quick,
+                  child: Icon(
+                    _visible
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    key: ValueKey<bool>(_visible),
+                    size: 18,
                   ),
                 ),
-                if (field.protected && value.isNotEmpty)
-                  IconButton(
-                    icon: Icon(
-                      _visible
-                          ? Icons.visibility_off_outlined
-                          : Icons.visibility_outlined,
-                      size: 18,
-                    ),
-                    tooltip: _visible ? 'Hide' : 'Show',
-                    padding: const EdgeInsets.all(4),
-                    constraints: const BoxConstraints(
-                      minWidth: 30,
-                      minHeight: 30,
-                    ),
-                    onPressed: () => setState(() => _visible = !_visible),
+                tooltip: _visible ? 'Hide' : 'Show',
+                padding: const EdgeInsets.all(4),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                onPressed: () => setState(() => _visible = !_visible),
+              ),
+            if (value.isNotEmpty)
+              IconButton(
+                icon: AnimatedSwitcher(
+                  duration: reduced ? Duration.zero : MkMotion.quick,
+                  child: Icon(
+                    _copied ? Icons.check : Icons.copy_outlined,
+                    key: ValueKey<bool>(_copied),
+                    size: 17,
+                    color: _copied ? MkColors.success : null,
                   ),
-                if (value.isNotEmpty)
-                  IconButton(
-                    icon: const Icon(Icons.copy_outlined, size: 17),
-                    tooltip: 'Copy',
-                    padding: const EdgeInsets.all(4),
-                    constraints: const BoxConstraints(
-                      minWidth: 30,
-                      minHeight: 30,
-                    ),
-                    onPressed: () =>
-                        MkClipboard.copy(context, value, field.label),
-                  ),
-                if (widget.trailing != null) widget.trailing!,
-              ],
-            ),
+                ),
+                tooltip: 'Copy',
+                padding: const EdgeInsets.all(4),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                onPressed: () => _copy(context),
+              ),
+            if (widget.trailing != null) widget.trailing!,
           ],
         ),
       ),

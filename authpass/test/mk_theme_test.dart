@@ -21,7 +21,7 @@ void main() {
     expect(MkColors.background, const Color(0xFFF4F1EA));
     expect(MkColors.panel, const Color(0xFFFFFFFF));
     expect(MkColors.textPrimary, const Color(0xFF211C11));
-    expect(MkColors.gold, const Color(0xFFA87F24));
+    expect(MkColors.gold, const Color(0xFF856319));
     expect(MkColors.selected, const Color(0xFFFAF1DA));
     // The light background really is light, the dark one really dark.
     expect(MkColors.background.computeLuminance(), greaterThan(0.7));
